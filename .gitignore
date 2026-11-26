@@ -1,0 +1,4 @@
+/build/
+/.toolchain-location
+/packaging/signing.sha1
+.DS_Store

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Puck</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<main class="shell">
+  <header class="top">
+    <div class="identity"><img class="mark" src="hotkey.png" width="44" height="44" alt=""><div><p class="brand">Puck</p><p class="subtitle">Shortcut library</p></div></div>
+    <div class="controls">
+      <div class="activation"><span id="toggle-label">Enable shortcuts</span><button id="toggle" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="toggle-label" disabled><span></span></button></div>
+      <div class="login-item">
+        <div class="activation"><span id="login-label">Launch at login</span><button id="login-toggle" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="login-label" aria-describedby="login-status" disabled><span></span></button></div>
+        <div class="login-meta">
+          <p id="login-status" class="login-status" role="status" aria-live="polite"></p>
+          <button id="login-settings" class="text-button login-settings" type="button" hidden>Open Login Items</button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <div id="blocker" class="blocker" role="status" hidden><span id="blocker-text"></span><div class="blocker-actions"><button id="blocker-action" class="text-button" type="button" hidden></button><button id="blocker-cancel" class="text-button" type="button" hidden>Cancel</button></div></div>
+  <section class="mappings" aria-labelledby="mapping-title">
+    <div class="section-heading"><div><h1 id="mapping-title">Your shortcuts <span id="count"></span></h1><p class="hint">Hold Space, then tap app keys. Release Space to type again.</p></div><button id="add" class="primary" type="button"><span aria-hidden="true">+</span> Add shortcut</button></div>
+    <form id="editor" class="editor" hidden>
+      <h2 id="editor-title">New shortcut</h2>
+      <div class="fields">
+        <label for="key">Key<input id="key" autocomplete="off" maxlength="1" placeholder="A" required aria-describedby="key-help"><small id="key-help">US keyboard position</small></label>
+        <div class="app-field"><span>Application</span><button type="button" id="pick" class="secondary">Choose app…</button><small id="chosen">No app selected</small></div>
+      </div>
+      <div class="form-actions"><button type="button" id="delete" class="text-button danger" hidden>Delete shortcut</button><button type="button" id="cancel" class="secondary">Cancel</button><button type="submit" class="primary">Save shortcut</button></div>
+    </form>
+    <p id="message" class="message" role="status" aria-live="polite"></p>
+    <div id="list" class="list"></div>
+    <div id="empty" class="empty"><p>No shortcuts yet.</p><span>Choose an app and give it a key to get started.</span></div>
+  </section>
+  <details class="timing">
+    <summary><span>Keyboard feel <span class="summary-detail">· <span id="hold-summary">…</span> ms hold</span></span></summary>
+    <form id="timing-form" class="timing-form" novalidate>
+      <div class="fields timing-fields">
+        <label for="hold-ms">Hold delay (ms)<input id="hold-ms" type="number" min="0" max="2000" step="1" required disabled aria-describedby="hold-help"><small id="hold-help">Lower is faster; higher avoids accidental triggers.</small></label>
+        <label for="guard-ms">Typing protection (ms)<input id="guard-ms" type="number" min="0" max="2000" step="1" required disabled aria-describedby="guard-help"><small id="guard-help">Lower responds sooner; higher protects more during typing.</small></label>
+      </div>
+      <p class="timing-note">After the hold delay, you can press an app key any time before you release Space.</p>
+      <div class="form-actions"><button type="button" id="timing-defaults" class="secondary" disabled>Restore defaults</button><button type="submit" id="timing-apply" class="primary" disabled>Apply</button></div>
+      <p id="timing-message" class="timing-message" role="status" aria-live="polite"></p>
+    </form>
+  </details>
+</main>
+<dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-detail">
+  <h2 id="remove-title"></h2><p id="remove-detail"></p>
+  <div class="form-actions">
+    <button type="button" id="keep-shortcut" class="secondary" autofocus>Cancel</button>
+    <button type="button" id="remove-shortcut" class="primary">Delete shortcut</button>
+  </div>
+</dialog>
+</body></html>

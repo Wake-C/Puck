@@ -1,0 +1,212 @@
+#import <Cocoa/Cocoa.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
+#include "gesture.h"
+
+// All mutable state belongs to the main run loop. The only buffered event is Space down.
+static Gesture gesture;
+static GestureTiming timing;
+static CFMachPortRef tap;
+static CFRunLoopSourceRef source;
+static CGEventRef pending;
+static NSRunningApplication *pendingOwner;
+static NSURL *targets[VirtualKeyCount];
+static bool anyTarget;
+static id launchObserver, focusObserver;
+static id permissionObserver;
+static bool permissionDeparted;
+static NSString *const original = @"name.guoc.SpaceLauncher";
+
+static void onMain(dispatch_block_t f) {
+    if ([NSThread isMainThread]) f();
+    else dispatch_sync(dispatch_get_main_queue(), f);
+}
+static void clearPending(void) {
+    if (pending) CFRelease(pending);
+    pending = NULL;
+    [pendingOwner release];
+    pendingOwner = nil;
+}
+
+static bool canReplayPendingSpace(void) {
+    if (!pending) return false;
+    @autoreleasepool {
+        // The frontmost app can change before the workspace notice arrives.
+        NSRunningApplication *current = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (current.processIdentifier > 0 && [pendingOwner isEqual:current]) return true;
+    }
+    clearPending();
+    return false;
+}
+int sl_other(void) {
+    @autoreleasepool { return [NSRunningApplication runningApplicationsWithBundleIdentifier:original].count != 0; }
+}
+int sl_trusted(void) {
+    __block int trusted;
+    onMain(^{ trusted = AXIsProcessTrusted(); });
+    return trusted;
+}
+
+static void watchPermissionDeparture(void) {
+    permissionDeparted = false;
+    if (!permissionObserver) {
+        permissionObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            permissionDeparted = true;
+        }];
+    }
+}
+
+int sl_request_access(void) {
+    __block int trusted;
+    onMain(^{ @autoreleasepool {
+        watchPermissionDeparture();
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }});
+    return trusted;
+}
+
+int sl_open_permission_settings(void) {
+    __block int opened;
+    onMain(^{ @autoreleasepool {
+        watchPermissionDeparture();
+        // This Accessibility anchor opens Device Control and Data Access on
+        // macOS 27 and the Accessibility pane on earlier macOS versions.
+        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+        opened = [NSWorkspace.sharedWorkspace openURL:url];
+    }});
+    return opened;
+}
+
+int sl_permission_round_trip(void) {
+    __block int departed;
+    onMain(^{
+        departed = permissionDeparted && NSApp.isActive;
+        if (departed) permissionDeparted = false;
+    });
+    return departed;
+}
+
+void sl_timing(uint64_t holdMs, uint64_t guardMs) {
+    onMain(^{
+        timing = (GestureTiming){holdMs * 1000000ULL, guardMs * 1000000ULL};
+    });
+}
+
+void sl_set(uint16_t *keys, char **paths, int n) {
+    onMain(^{ @autoreleasepool {
+        for (unsigned i = 0; i < VirtualKeyCount; i++) { [targets[i] release]; targets[i] = nil; }
+        anyTarget = false;
+        for (int i = 0; i < n; i++) {
+            if (keys[i] >= VirtualKeyCount) continue;
+            NSString *p = [NSString stringWithUTF8String:paths[i]];
+            if (!p.isAbsolutePath || [p.pathExtension caseInsensitiveCompare:@"app"] != NSOrderedSame) continue;
+            targets[keys[i]] = [[NSURL fileURLWithPath:p isDirectory:YES] retain];
+            anyTarget = true;
+        }
+    }});
+}
+
+static bool physicallyDown(uint16_t key) {
+    return CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, key);
+}
+
+static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        // Event continuity was lost; never replay stale input into a different context.
+        clearPending(); gesture = (Gesture){0};
+        if (type == kCGEventTapDisabledByTimeout && tap) CGEventTapEnable(tap, true);
+        return e;
+    }
+    if (IsSecureEventInputEnabled()) { clearPending(); gesture = (Gesture){0}; return e; }
+    if (!anyTarget && gesture.phase == Idle && !anyKeys(gesture.consumed) && !anyKeys(gesture.releaseOnly)) return e;
+    Edge edge = type == kCGEventKeyDown ? Down : type == kCGEventKeyUp ? Up : Interrupt;
+    const uint16_t key = edge == Interrupt ? UINT16_MAX : CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode);
+    const CGEventFlags modifiers = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn;
+    const bool plain = anyTarget && (CGEventGetFlags(e) & modifiers) == 0;
+    NSURL *target = key < VirtualKeyCount ? targets[key] : nil;
+    Action action = step(&gesture, &timing, edge, key, CGEventGetTimestamp(e),
+                         edge == Down && CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat),
+                         plain, target != nil, physicallyDown, canReplayPendingSpace);
+    switch (action) {
+        case HoldSpace:
+            clearPending();
+            @autoreleasepool {
+                NSRunningApplication *owner = NSWorkspace.sharedWorkspace.frontmostApplication;
+                // Unknown ownership precludes replay, not the global chord.
+                if (owner.processIdentifier > 0) {
+                    pending = CGEventCreateCopy(e);
+                    if (!pending) { gesture.phase = Idle; return e; }
+                    pendingOwner = [owner retain];
+                }
+            }
+            return NULL;
+        case ReplayThenPass:
+            // Quartz orders this before the returned event and downstream of this tap.
+            CGEventTapPostEvent(proxy, pending);
+            clearPending();
+            return e;
+        case Activate:
+            clearPending();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+                config.activates = YES;
+                config.createsNewApplicationInstance = NO;
+                [[NSWorkspace sharedWorkspace] openApplicationAtURL:target configuration:config completionHandler:^(NSRunningApplication *app, NSError *err) {
+                    if (err) dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); NSLog(@"Application activation failed: %@", err.localizedDescription); });
+                }];
+            });
+            return NULL;
+        case Consume: return NULL;
+        case Pass:
+            // A fresh press can supersede a pending Space whose up was lost.
+            if (pending) clearPending();
+            return e;
+    }
+}
+
+void sl_stop(void) {
+    onMain(^{
+        if (!tap) return;
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center removeObserver:launchObserver]; launchObserver = nil;
+        [center removeObserver:focusObserver]; focusObserver = nil;
+        CGEventTapEnable(tap, false);
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        CFMachPortInvalidate(tap); CFRelease(source); source = NULL; CFRelease(tap); tap = NULL;
+        clearPending(); gesture = (Gesture){0};
+    });
+}
+int sl_active(void) {
+    __block int active = 0;
+    onMain(^{ active = tap && CGEventTapIsEnabled(tap); });
+    return active;
+}
+const char *sl_start(void) {
+    __block const char *error = NULL;
+    onMain(^{ @autoreleasepool {
+        if (sl_other()) { error = "Quit SpaceLauncher before enabling shortcuts."; return; }
+        if (!sl_trusted()) { error = "Allow this app in System Settings > Privacy & Security > Accessibility, then reopen it."; return; }
+        if (tap && CGEventTapIsEnabled(tap)) return;
+        if (tap) sl_stop();
+        CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);
+        tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, handle, NULL);
+        if (!tap) { error = "macOS did not allow the keyboard event tap."; return; }
+        source = CFMachPortCreateRunLoopSource(NULL, tap, 0);
+        if (!source) { CFRelease(tap); tap = NULL; error = "Could not attach the keyboard event source."; return; }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        launchObserver = [center addObserverForName:NSWorkspaceDidLaunchApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+            if ([app.bundleIdentifier isEqualToString:original]) sl_stop();
+        }];
+        focusObserver = [center addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if (!pending) return;
+            NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+            // The buffered event belongs to one app; the physical hold does not.
+            if (app.processIdentifier <= 0 || ![pendingOwner isEqual:app]) clearPending();
+        }];
+        CGEventTapEnable(tap, true);
+    }});
+    return error;
+}
