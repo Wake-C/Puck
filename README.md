@@ -6,6 +6,16 @@
 
 比如把 <kbd>B</kbd> 绑定到 Brave、<kbd>G</kbd> 绑定到 Chrome。按住空格不放，先按 <kbd>B</kbd> 打开 Brave，再按 <kbd>G</kbd> 切到 Chrome。
 
+**[下载安装包](https://github.com/Wake-C/Puck/releases/latest)** · [设置快捷键](#设置快捷键)
+
+<sub>macOS · Apple Silicon</sub>
+
+## 安装
+
+打开下载的 DMG，将 Puck 拖到应用程序文件夹。已有 Puck 时，请先退出并替换原有的应用，避免同时运行两份。
+
+安装包使用自签名证书，尚未通过 Apple 公证。如果首次打开被阻止，确认信任下载来源后，可在 **系统设置 → 隐私与安全性** 中选择 **仍要打开**。
+
 ## 设置快捷键
 
 1. 从菜单栏打开 Puck 设置，点击 **Add shortcut**，输入一个字母或数字，用 **Choose app…** 选择应用并保存。已有的快捷键可以编辑或删除。
