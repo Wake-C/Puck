@@ -60,6 +60,9 @@ static void emit(char c) {
 static CGEventTapCallBack keyboardTap;
 static void *keyboardContext;
 static bool tapEnabled;
+static bool secureInput;
+static bool copyFails;
+static bool physicalKeys[128];
 
 
 static void portCallback(CFMachPortRef port, void *message, CFIndex size, void *info) {}
@@ -75,7 +78,11 @@ static CFMachPortRef testTapCreate(CGEventTapLocation location, CGEventTapPlacem
 static void testTapEnable(CFMachPortRef port, bool enable) { tapEnabled = enable; }
 static bool testTapEnabled(CFMachPortRef port) { return tapEnabled; }
 static bool testTrusted(void) { return true; }
-static Boolean testSecure(void) { return false; }
+static Boolean testSecure(void) { return secureInput; }
+static CGEventRef testEventCopy(CGEventRef event) { return copyFails ? NULL : CGEventCreateCopy(event); }
+static bool testKeyState(CGEventSourceStateID sourceState, CGKeyCode key) {
+    return key < 128 && physicalKeys[key];
+}
 
 static void downstream(CGEventRef event) {
     int64_t key = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
@@ -92,6 +99,8 @@ static void testDispatchAsync(dispatch_queue_t queue, dispatch_block_t block) { 
 #define CGEventTapEnable testTapEnable
 #define CGEventTapIsEnabled testTapEnabled
 #define CGEventTapPostEvent testTapPost
+#define CGEventCreateCopy testEventCopy
+#define CGEventSourceKeyState testKeyState
 #define AXIsProcessTrusted testTrusted
 #define IsSecureEventInputEnabled testSecure
 #define dispatch_async testDispatchAsync
@@ -100,6 +109,8 @@ static void testDispatchAsync(dispatch_queue_t queue, dispatch_block_t block) { 
 #undef IsSecureEventInputEnabled
 #undef AXIsProcessTrusted
 #undef CGEventTapPostEvent
+#undef CGEventCreateCopy
+#undef CGEventSourceKeyState
 #undef CGEventTapIsEnabled
 #undef CGEventTapEnable
 #undef CGEventTapCreate
@@ -109,12 +120,20 @@ static void testDispatchAsync(dispatch_queue_t queue, dispatch_block_t block) { 
 enum { S = kVK_Space, B = kVK_ANSI_B, G = kVK_ANSI_G, X = kVK_ANSI_X };
 enum { A = 100, Other = 200 };
 typedef struct { unsigned ms; int key, kind; } Input;
-enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice };
+enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
+       DisableTimeout, DisableUserInput, CopyFailure, SecureInput,
+       CommandDownKey, CommandUpKey, LostUpKey };
 #define D(t,k) {t,k,DownKey}
 #define U(t,k) {t,k,UpKey}
 #define R(t,k) {t,k,RepeatKey}
 #define FRONT(t,pid) {t,pid,Frontmost}
 #define NOTICE(t,pid) {t,pid,ActivationNotice}
+#define DISABLE_TIMEOUT(t) {t,0,DisableTimeout}
+#define DISABLE_USER(t) {t,0,DisableUserInput}
+#define COPY_FAILURE(t,value) {t,value,CopyFailure}
+#define COMMAND_D(t,k) {t,k,CommandDownKey}
+#define COMMAND_U(t,k) {t,k,CommandUpKey}
+#define LOST_U(t,k) {t,k,LostUpKey}
 #define FIRST_CHORD D(100,S), D(310,B), U(330,B), U(340,S)
 #define NEXT_CHORD D(590,G), U(600,G), U(610,S)
 #define CASE(label,expected,...) do { \
@@ -131,24 +150,39 @@ static TestApplication *application(pid_t pid) {
 
 static int run(const char *label, const char *expected, const Input *inputs, size_t count) {
     TestWorkspace *ws = TestWorkspace.sharedWorkspace;
+    memset(physicalKeys, 0, sizeof physicalKeys);
+    secureInput = false;
+    copyFails = false;
     ws.frontmostApplication = application(A);
     const char *error = sl_start();
     if (error) { fprintf(stderr, "Could not start input harness: %s\n", error); exit(1); }
     outputSize = 0;
     for (size_t i = 0; i < count; ++i) {
         const Input in = inputs[i];
-        if (in.kind == Frontmost) {
+        if (in.kind == DisableTimeout || in.kind == DisableUserInput) {
+            tapEnabled = false;
+            keyboardTap(NULL, in.kind == DisableTimeout ? kCGEventTapDisabledByTimeout : kCGEventTapDisabledByUserInput,
+                        NULL, keyboardContext);
+            if (!tapEnabled) { fprintf(stderr, "FAIL %s: disabled tap was not re-enabled\n", label); sl_stop(); return 1; }
+        } else if (in.kind == CopyFailure) {
+            copyFails = in.key != 0;
+        } else if (in.kind == SecureInput) {
+            secureInput = in.key != 0;
+        } else if (in.kind == LostUpKey) {
+            physicalKeys[in.key] = false;
+        } else if (in.kind == Frontmost) {
             ws.frontmostApplication = application(in.key);
         } else if (in.kind == ActivationNotice) {
             [ws.notificationCenter postNotificationName:NSWorkspaceDidActivateApplicationNotification
                                                 object:ws
                                               userInfo:@{NSWorkspaceApplicationKey: application(in.key)}];
         } else {
-            bool down = in.kind != UpKey;
+            bool down = in.kind != UpKey && in.kind != CommandUpKey;
+            physicalKeys[in.key] = down;
             CGEventRef event = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)in.key, down);
             if (!event) abort();
             CGEventSetTimestamp(event, in.ms * 1000000ULL);
-            CGEventSetFlags(event, 0);
+            CGEventSetFlags(event, in.kind == CommandDownKey || in.kind == CommandUpKey ? kCGEventFlagMaskCommand : 0);
             CGEventSetIntegerValueField(event, kCGKeyboardEventAutorepeat, in.kind == RepeatKey);
             CGEventTapProxy proxy = (CGEventTapProxy)&keyboardTap;
             CGEventRef passed = keyboardTap(proxy, down ? kCGEventKeyDown : kCGEventKeyUp, event, keyboardContext);
@@ -207,6 +241,23 @@ int main(void) {
              FIRST_CHORD, FRONT(370,Other), D(380,S), NOTICE(390,Other), U(410,S));
         CASE("ordinary same-app roll replays in front of the next key exactly once", "sxXS",
              D(100,S), D(140,X), U(150,X), U(160,S));
+        CASE("orphan release does not discard the native buffered tap", "XsS",
+             D(100,S), U(120,X), U(150,S));
+        CASE("orphan release cannot turn a successful shortcut into typing cooldown", "!X*",
+             FIRST_CHORD, U(350,X), D(360,S), D(570,G), U(580,G), U(590,S));
+        CASE("new hold allows the previous trigger to still be physically down", "!*",
+             D(100,S), D(310,B), U(320,S), D(325,S), D(530,G), U(540,B), U(550,G), U(560,S));
+        CASE("missed old trigger up cannot block an immediately repeated hold", "!*",
+             D(100,S), D(310,B), U(320,S), D(325,S), LOST_U(340,B), D(530,G), U(540,G), U(550,S));
+        CASE("timeout recovery drains the old hold and accepts a fresh hold", "!",
+             D(100,S), DISABLE_TIMEOUT(150), R(160,S), U(170,S), D(180,S), D(390,B), U(400,B), U(410,S));
+        CASE("user-input disable also re-enables and accepts a fresh hold", "!",
+             D(100,S), DISABLE_USER(150), R(160,S), U(170,S), D(180,S), D(390,B), U(400,B), U(410,S));
+        CASE("copy failure passes the original press and accounts for real typing", "sSsbBS",
+             COPY_FAILURE(90,1), D(100,S), U(130,S), COPY_FAILURE(140,0),
+             D(200,S), D(410,B), U(420,B), U(430,S));
+        CASE("Command Space remains an ordinary system shortcut", "sS",
+             COMMAND_D(100,S), COMMAND_U(150,S));
         return failures ? 1 : 0;
     }
 }

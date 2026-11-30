@@ -114,11 +114,11 @@ static bool physicallyDown(uint16_t key) {
 static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         // Event continuity was lost; never replay stale input into a different context.
-        clearPending(); gesture = (Gesture){0};
-        if (type == kCGEventTapDisabledByTimeout && tap) CGEventTapEnable(tap, true);
+        clearPending(); resetGesture(&gesture);
+        if (tap) CGEventTapEnable(tap, true);
         return e;
     }
-    if (IsSecureEventInputEnabled()) { clearPending(); gesture = (Gesture){0}; return e; }
+    if (IsSecureEventInputEnabled()) { clearPending(); resetGesture(&gesture); return e; }
     if (!anyTarget && gesture.phase == Idle && !anyKeys(gesture.consumed) && !anyKeys(gesture.releaseOnly)) return e;
     Edge edge = type == kCGEventKeyDown ? Down : type == kCGEventKeyUp ? Up : Interrupt;
     const uint16_t key = edge == Interrupt ? UINT16_MAX : CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode);
@@ -136,7 +136,11 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
                 // Unknown ownership precludes replay, not the global chord.
                 if (owner.processIdentifier > 0) {
                     pending = CGEventCreateCopy(e);
-                    if (!pending) { gesture.phase = Idle; return e; }
+                    if (!pending) {
+                        gesture.phase = Idle;
+                        noteTyping(&gesture, Down, SpaceKey, CGEventGetTimestamp(e), false);
+                        return e;
+                    }
                     pendingOwner = [owner retain];
                 }
             }
@@ -160,7 +164,8 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
         case Consume: return NULL;
         case Pass:
             // A fresh press can supersede a pending Space whose up was lost.
-            if (pending) clearPending();
+            // An unrelated release can pass while the new Space is still pending.
+            if (pending && gesture.phase != Pending) clearPending();
             return e;
     }
 }

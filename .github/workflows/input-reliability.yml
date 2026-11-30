@@ -1,0 +1,37 @@
+name: Input reliability
+
+on:
+  pull_request:
+  push:
+    branches: [main, fix/continuous-space-holds]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: input-reliability-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recognizer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: make test-gesture
+
+  macos-native:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compile and test native boundaries
+        run: make test-native
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test Go integration
+        run: go test ./...
+      - name: Compile the application without installing it
+        run: go build -trimpath -o build/Puck .
