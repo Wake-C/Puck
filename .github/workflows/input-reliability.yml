@@ -18,7 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - run: make test-gesture
+      - name: Prove retained typing regressions reject historical bugs
+        run: python3 tests/correct_history.py
 
   macos:
     name: macOS build and real Quartz integration
@@ -26,12 +30,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - name: Compile and test native boundaries
         run: make test-native
+      - name: Prove retained callback regressions reject historical bugs
+        run: python3 tests/correct_history.py --native
       - name: Verify mouse delivery while Secure Input is active
         run: make test-secure-mouse-delivery
-      - name: Run independent Interrogate callback probes
-        run: make -k test-interrogate
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod

@@ -168,7 +168,8 @@ typedef struct { unsigned ms; int key, kind; } Input;
 enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
        DisableTimeout, DisableUserInput, CopyFailure, SecureInput,
        CommandDownKey, CommandUpKey, ShiftDownKey, LostUpKey,
-       DeferLaunches, CompleteLaunch, StopListener, MouseDown, FlagsChange };
+       DeferLaunches, CompleteLaunch, StopListener, MouseDown, FlagsChange,
+       ClearMappings, MapOnlyG };
 #define D(t,k) {t,k,DownKey}
 #define U(t,k) {t,k,UpKey}
 #define R(t,k) {t,k,RepeatKey}
@@ -186,6 +187,9 @@ enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
 #define STOP_LISTENER(t) {t,0,StopListener}
 #define CLICK(t) {t,0,MouseDown}
 #define FLAGS(t,value) {t,(int)(value),FlagsChange}
+#define SECURE_INPUT(t,value) {t,value,SecureInput}
+#define CLEAR_MAPPINGS(t) {t,0,ClearMappings}
+#define MAP_ONLY_G(t) {t,0,MapOnlyG}
 #define FIRST_CHORD D(100,S), D(310,B), U(330,B), U(340,S)
 #define NEXT_CHORD D(590,G), U(600,G), U(610,S)
 #define CASE(label,expected,...) do { \
@@ -210,6 +214,9 @@ static int run(const char *label, const char *expected, const Input *inputs, siz
     if (!queuedLaunches) queuedLaunches = [NSMutableArray new];
     [queuedLaunches removeAllObjects];
     ws.frontmostApplication = application(A);
+    uint16_t keys[] = {B, G};
+    char *paths[] = {"/unused/B.app", "/unused/G.app"};
+    sl_set(keys, paths, 2);
     const char *error = sl_start();
     if (error) { fprintf(stderr, "Could not start input harness: %s\n", error); exit(1); }
     outputSize = 0;
@@ -221,6 +228,12 @@ static int run(const char *label, const char *expected, const Input *inputs, siz
             completeLaunch((NSUInteger)in.key);
         } else if (in.kind == StopListener) {
             sl_stop();
+        } else if (in.kind == ClearMappings) {
+            sl_set(NULL, NULL, 0);
+        } else if (in.kind == MapOnlyG) {
+            uint16_t key = G;
+            char *path = "/unused/G.app";
+            sl_set(&key, &path, 1);
         } else if (in.kind == MouseDown) {
             CGEventRef event = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft);
             if (!event) abort();
@@ -281,9 +294,6 @@ static int run(const char *label, const char *expected, const Input *inputs, siz
 
 int main(void) {
     @autoreleasepool {
-        uint16_t keys[] = {B, G};
-        char *paths[] = {"/unused/B.app", "/unused/G.app"};
-        sl_set(keys, paths, 2);
         sl_timing(200, 200);
         unsigned failures = 0;
         CASE("consecutive long holds each launch once without typing, even with a delayed focus notice", "!*",
