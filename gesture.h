@@ -44,6 +44,12 @@ static inline void noteTyping(Gesture *g, Edge edge, uint16_t key, uint64_t now,
     g->hasTyping = true;
 }
 
+static inline void notePassedInput(Gesture *g, Edge edge, uint16_t key, uint64_t now,
+                                   bool repeat, bool typingEligible) {
+    // The down owns its up even if the modifiers changed before release.
+    if (edge == Up || typingEligible) noteTyping(g, edge, key, now, repeat);
+}
+
 // Continuity was interrupted. Abandoned shortcut edges must not become typing,
 // and a new physical down must still be able to start immediately.
 static inline void resetGesture(Gesture *g) {
@@ -57,8 +63,9 @@ static inline void resetGesture(Gesture *g) {
 }
 
 // Event timestamps in ns from the same Quartz clock. No text is decoded or logged.
-static inline Action step(Gesture *g, const GestureTiming *timing, Edge edge, uint16_t key, uint64_t now,
-                          bool repeat, bool plain, bool mapped, KeyIsDown isDown, CanReplaySpace canReplaySpace) {
+static inline Action stepWithTyping(Gesture *g, const GestureTiming *timing, Edge edge, uint16_t key, uint64_t now,
+                                    bool repeat, bool plain, bool mapped, bool typingEligible,
+                                    KeyIsDown isDown, CanReplaySpace canReplaySpace) {
     // A HID query reports the state now, not at this queued event's timestamp.
     // Delivered fresh downs define new presses, even if the previous up was lost.
     // In particular, other owned keys must not veto a new Space session.
@@ -100,14 +107,14 @@ static inline Action step(Gesture *g, const GestureTiming *timing, Edge edge, ui
         // Releases do not express a new typing/chord decision. They can be old
         // shortcut cleanup, a lost down, or a genuine typing key being released.
         if (edge == Up && key != SpaceKey) {
-            noteTyping(g, edge, key, now, repeat);
+            notePassedInput(g, edge, key, now, repeat, typingEligible);
             return Pass;
         }
         // This event settles the hold as ordinary input, not as a shortcut.
         g->phase = Idle;
         if (canReplaySpace()) {
             noteTyping(g, Down, SpaceKey, now, false);
-            noteTyping(g, edge, key, now, repeat);
+            notePassedInput(g, edge, key, now, repeat, typingEligible);
             return ReplayThenPass;
         }
         // The original down was swallowed. Drain its orphan repeat and up,
@@ -122,7 +129,13 @@ static inline Action step(Gesture *g, const GestureTiming *timing, Edge edge, ui
         g->began = now;
         return HoldSpace;
     }
-    noteTyping(g, edge, key, now, repeat);
+    notePassedInput(g, edge, key, now, repeat, typingEligible);
     return Pass;
+}
+
+// Callers without system-modifier information treat passed downs as typing.
+static inline Action step(Gesture *g, const GestureTiming *timing, Edge edge, uint16_t key, uint64_t now,
+                          bool repeat, bool plain, bool mapped, KeyIsDown isDown, CanReplaySpace canReplaySpace) {
+    return stepWithTyping(g, timing, edge, key, now, repeat, plain, mapped, true, isDown, canReplaySpace);
 }
 #endif

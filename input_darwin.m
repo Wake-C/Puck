@@ -123,11 +123,15 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
     Edge edge = type == kCGEventKeyDown ? Down : type == kCGEventKeyUp ? Up : Interrupt;
     const uint16_t key = edge == Interrupt ? UINT16_MAX : CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode);
     const CGEventFlags modifiers = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn;
-    const bool plain = anyTarget && (CGEventGetFlags(e) & modifiers) == 0;
+    const CGEventFlags flags = CGEventGetFlags(e);
+    const bool plain = anyTarget && (flags & modifiers) == 0;
+    // System shortcuts are not ordinary typing. Shift and Option remain eligible
+    // because they are used to enter uppercase letters and composed characters.
+    const bool typingEligible = (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl)) == 0;
     NSURL *target = key < VirtualKeyCount ? targets[key] : nil;
-    Action action = step(&gesture, &timing, edge, key, CGEventGetTimestamp(e),
+    Action action = stepWithTyping(&gesture, &timing, edge, key, CGEventGetTimestamp(e),
                          edge == Down && CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat),
-                         plain, target != nil, physicallyDown, canReplayPendingSpace);
+                         plain, target != nil, typingEligible, physicallyDown, canReplayPendingSpace);
     switch (action) {
         case HoldSpace:
             clearPending();

@@ -122,7 +122,7 @@ enum { A = 100, Other = 200 };
 typedef struct { unsigned ms; int key, kind; } Input;
 enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
        DisableTimeout, DisableUserInput, CopyFailure, SecureInput,
-       CommandDownKey, CommandUpKey, LostUpKey };
+       CommandDownKey, CommandUpKey, ShiftDownKey, LostUpKey };
 #define D(t,k) {t,k,DownKey}
 #define U(t,k) {t,k,UpKey}
 #define R(t,k) {t,k,RepeatKey}
@@ -133,6 +133,7 @@ enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
 #define COPY_FAILURE(t,value) {t,value,CopyFailure}
 #define COMMAND_D(t,k) {t,k,CommandDownKey}
 #define COMMAND_U(t,k) {t,k,CommandUpKey}
+#define SHIFT_D(t,k) {t,k,ShiftDownKey}
 #define LOST_U(t,k) {t,k,LostUpKey}
 #define FIRST_CHORD D(100,S), D(310,B), U(330,B), U(340,S)
 #define NEXT_CHORD D(590,G), U(600,G), U(610,S)
@@ -182,7 +183,9 @@ static int run(const char *label, const char *expected, const Input *inputs, siz
             CGEventRef event = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)in.key, down);
             if (!event) abort();
             CGEventSetTimestamp(event, in.ms * 1000000ULL);
-            CGEventSetFlags(event, in.kind == CommandDownKey || in.kind == CommandUpKey ? kCGEventFlagMaskCommand : 0);
+            CGEventFlags flags = in.kind == CommandDownKey || in.kind == CommandUpKey ? kCGEventFlagMaskCommand :
+                                 in.kind == ShiftDownKey ? kCGEventFlagMaskShift : 0;
+            CGEventSetFlags(event, flags);
             CGEventSetIntegerValueField(event, kCGKeyboardEventAutorepeat, in.kind == RepeatKey);
             CGEventTapProxy proxy = (CGEventTapProxy)&keyboardTap;
             CGEventRef passed = keyboardTap(proxy, down ? kCGEventKeyDown : kCGEventKeyUp, event, keyboardContext);
@@ -258,6 +261,10 @@ int main(void) {
              D(200,S), D(410,B), U(420,B), U(430,S));
         CASE("Command Space remains an ordinary system shortcut", "sS",
              COMMAND_D(100,S), COMMAND_U(150,S));
+        CASE("Command Space creates no artificial cooldown before an ordinary Space hold", "sS!",
+             COMMAND_D(100,S), COMMAND_U(150,S), D(160,S), D(370,B), U(380,B), U(390,S));
+        CASE("uppercase typing still protects a following Space even after Shift is released", "xXsbBS",
+             SHIFT_D(100,X), U(130,X), D(140,S), D(350,B), U(360,B), U(370,S));
         return failures ? 1 : 0;
     }
 }

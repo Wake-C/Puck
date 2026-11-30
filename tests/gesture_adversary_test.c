@@ -12,12 +12,13 @@ typedef struct {
     uint64_t ms;
     Edge edge;
     uint16_t key;
-    bool repeat, modified, dropped;
+    bool repeat, modified, dropped, reset;
 } Input;
-#define D(t,k) ((Input){t,Down,k,false,false,false})
-#define U(t,k) ((Input){t,Up,k,false,false,false})
-#define R(t,k) ((Input){t,Down,k,true,false,false})
-#define LOST_UP(t,k) ((Input){t,Up,k,false,false,true})
+#define D(t,k) ((Input){t,Down,k,false,false,false,false})
+#define U(t,k) ((Input){t,Up,k,false,false,false,false})
+#define R(t,k) ((Input){t,Down,k,true,false,false,false})
+#define LOST_UP(t,k) ((Input){t,Up,k,false,false,true,false})
+#define RESET(t) ((Input){.ms=t,.reset=true})
 #define CASE(label,expect,...) do { \
     const Input events[] = {__VA_ARGS__}; \
     run(label,expect,200,200,events,sizeof(events)/sizeof(*events)); \
@@ -27,6 +28,7 @@ static bool physical[VirtualKeyCount];
 static bool isDown(uint16_t key) { return physical[key]; }
 static bool canReplay(void) { return true; }
 static unsigned checks, failures;
+static size_t exercisedEvents, wantedActivations;
 static char edgeChar(Input event) {
     char c = event.key == S ? 's' : event.key == B ? 'b' : event.key == G ? 'g' : 'x';
     return event.edge == Interrupt ? '+' : event.edge == Up ? (char)(c-'a'+'A') : c;
@@ -44,6 +46,8 @@ static void run(const char *label, const char *expected, unsigned hold, unsigned
     memset(physical, 0, sizeof physical);
     for (size_t i = 0; i < count; ++i) {
         Input event = events[i];
+        ++exercisedEvents;
+        if (event.reset) { resetGesture(&recognizer); continue; }
         if (event.edge != Interrupt) physical[event.key] = event.edge == Down;
         if (event.dropped) continue;
         Action action = step(&recognizer,&timing,event.edge,event.key,(event.ms+1)*1000000ULL,
@@ -55,6 +59,7 @@ static void run(const char *label, const char *expected, unsigned hold, unsigned
         if (action == Pass || action == ReplayThenPass) actual[written++] = edgeChar(event);
     }
     ++checks;
+    for (const char *c = expected; *c; ++c) if (*c == '!' || *c == '*') ++wantedActivations;
     if (strcmp(actual,expected)) {
         ++failures;
         fprintf(stderr,"FAIL %s\n  wanted: %.160s\n  actual: %.160s\n",label,expected,actual);
@@ -97,9 +102,17 @@ static void explicit_cases(void) {
          D(0,X),U(10,X),D(210,S),D(410,B),U(420,B),U(430,S));
     CASE("single Space tap is preserved","sS",D(0,S),U(40,S));
     CASE("Command Space passes through and does not enter launcher layer","sSbB",
-         ((Input){0,Down,S,false,true,false}),((Input){50,Up,S,false,true,false}),D(300,B),U(310,B));
+         ((Input){0,Down,S,false,true,false,false}),((Input){50,Up,S,false,true,false,false}),D(300,B),U(310,B));
     CASE("Space release ends the layer even while old trigger remains held","!gG",
          D(0,S),D(200,B),U(210,S),D(220,G),U(230,G),U(240,B));
+    CASE("orphan Up during a pending Space tap cannot discard the buffered down","XsS",
+         D(0,S),U(20,X),U(40,S));
+    CASE("continuity reset drains abandoned chord edges without a new cooldown","!*",
+         D(0,S),D(200,B),RESET(205),U(210,B),U(211,S),D(212,S),D(412,G),U(420,G),U(430,S));
+    CASE("continuity reset drops abandoned pending Space and accepts the next hold","*",
+         D(0,S),RESET(50),U(60,S),D(61,S),D(261,G),U(270,G),U(280,S));
+    CASE("new presses supersede reset drain ownership even when prior ups were lost","!!",
+         D(0,S),D(200,B),RESET(205),LOST_UP(210,S),D(211,S),LOST_UP(220,B),D(411,B),U(420,B),U(430,S));
 }
 
 static uint32_t random32(uint32_t *state) {
@@ -160,6 +173,6 @@ int main(void) {
     explicit_cases();
     const uint32_t seeds[] = {1,2,3,17,42,257,4096,65537,0x12345678u,0x9e3779b9u,0xc0ffeeu,0xffffffffu};
     for (size_t i=0; i<sizeof seeds/sizeof *seeds; ++i) mixed_user_sequence(seeds[i]);
-    printf("gesture adversary: %u checks, %u failures (recognizer-only; no macOS E2E)\n",checks,failures);
+    printf("gesture adversary: %u checks, %u failures; %zu events, %zu expected activations (recognizer-only; no macOS E2E)\n",checks,failures,exercisedEvents,wantedActivations);
     return failures ? 1 : 0;
 }

@@ -3,7 +3,7 @@ name: Input reliability
 on:
   pull_request:
   push:
-    branches: [main, fix/continuous-space-holds]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -35,3 +35,23 @@ jobs:
         run: go test ./...
       - name: Compile the application without installing it
         run: go build -trimpath -o build/Puck .
+
+  macos-quartz:
+    name: Real Quartz integration (synthetic input)
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build isolated fixture apps and native harness
+        run: make build-e2e
+      - name: Verify event delivery and actual foreground apps
+        env:
+          PUCK_TEST_COMMIT: ${{ github.sha }}
+        run: build/macos-e2e/PuckInputHarness.app/Contents/MacOS/PuckInputHarness "$PWD/build/macos-e2e"
+      - name: Save explicit integration result, including permission blockers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quartz-integration-result
+          path: build/macos-e2e/result.json
+          if-no-files-found: warn
