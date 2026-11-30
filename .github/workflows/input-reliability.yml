@@ -20,7 +20,8 @@ jobs:
       - uses: actions/checkout@v6
       - run: make test-gesture
 
-  macos-native:
+  macos:
+    name: macOS build and real Quartz integration
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -55,13 +56,10 @@ jobs:
         run: go test ./...
       - name: Compile the application without installing it
         run: go build -trimpath -o build/Puck .
-
-  macos-quartz:
-    name: Real Quartz integration (synthetic input)
-    runs-on: macos-15
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v6
+      - name: Run Arena native callback regressions
+        run: |
+          cc -Wall -Wextra -Werror -Wno-unused-parameter tests/arena_input_test.m -framework Cocoa -framework ApplicationServices -framework Carbon -o build/arena-input-test
+          ./build/arena-input-test
       - name: Build isolated fixture apps and native harness
         run: make build-e2e
       - name: Verify event delivery and actual foreground apps
