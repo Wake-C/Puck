@@ -35,6 +35,7 @@ static CFAbsoluteTime started;
 static NSString *receiverPrefix = @"";
 static NSUInteger commandEdges;
 static unsigned holdPairs = 60;
+static unsigned neutralFlagsSeen;
 static CFMachPortRef commandSink;
 static CFRunLoopSourceRef commandSource;
 
@@ -42,7 +43,7 @@ static CFRunLoopSourceRef commandSource;
 // Untagged key codes are redacted; interrupts retain only type/flags/timing.
 typedef struct {
     const char *stage;
-    uint64_t sequence, monotonicNs, eventNs, ticket;
+    uint64_t sequence, monotonicNs, rawUptimeNs, eventNs, ticket;
     double wall;
     CGEventType type;
     CGEventFlags flags;
@@ -68,6 +69,7 @@ static void traceEvent(const char *stage, CGEventType type, CGEventRef event, in
     NativeTrace *row = &nativeTrace[sequence % TraceCapacity];
     *row = (NativeTrace){
         .stage = stage, .sequence = sequence, .monotonicNs = monotonicNs(),
+        .rawUptimeNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
         .wall = CFAbsoluteTimeGetCurrent(), .type = type,
         .eventNs = event ? CGEventGetTimestamp(event) : 0,
         .flags = event ? CGEventGetFlags(event) : 0,
@@ -83,6 +85,10 @@ static void traceEvent(const char *stage, CGEventType type, CGEventRef event, in
 static CGEventRef observeNativeCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
     ++callbackDepth;
     traceEvent("enter", type, event, -1);
+    const CGEventFlags modifiers = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn;
+    if (type == kCGEventFlagsChanged &&
+        CGEventGetIntegerValueField(event, kCGEventSourceUserData) == TestEventTag &&
+        (CGEventGetFlags(event) & modifiers) == 0) ++neutralFlagsSeen;
     CGEventRef passed = observedNativeCallback(proxy, type, event, context);
     traceEvent("exit", type, event, passed != NULL);
     --callbackDepth;
@@ -100,8 +106,9 @@ static void writeTrace(void) {
     uint64_t begin = nativeTraceCount > TraceCapacity ? nativeTraceCount - TraceCapacity : 0;
     for (uint64_t i = begin; i < nativeTraceCount; ++i) {
         const NativeTrace *r = &nativeTrace[i % TraceCapacity];
-        fprintf(file, "{\"seq\":%llu,\"stage\":\"%s\",\"mono_ns\":%llu,\"wall\":%.9f,\"event_ns\":%llu,\"type\":%u,\"key\":%d,\"repeat\":%d,\"flags\":%llu,\"tagged\":%d,\"source_pid\":%d,\"returned\":%d,\"depth\":%d,\"enabled\":%d,\"secure\":%d,\"phase\":%d,\"began\":%llu,\"last_typing\":%llu,\"has_typing\":%d,\"consumed\":\"%016llx\",\"release_only\":\"%016llx\",\"typing_down\":\"%016llx\",\"ticket\":%llu}\n",
-                (unsigned long long)r->sequence, r->stage, (unsigned long long)r->monotonicNs, r->wall,
+        fprintf(file, "{\"seq\":%llu,\"stage\":\"%s\",\"mono_ns\":%llu,\"raw_uptime_ns\":%llu,\"wall\":%.9f,\"event_ns\":%llu,\"type\":%u,\"key\":%d,\"repeat\":%d,\"flags\":%llu,\"tagged\":%d,\"source_pid\":%d,\"returned\":%d,\"depth\":%d,\"enabled\":%d,\"secure\":%d,\"phase\":%d,\"began\":%llu,\"last_typing\":%llu,\"has_typing\":%d,\"consumed\":\"%016llx\",\"release_only\":\"%016llx\",\"typing_down\":\"%016llx\",\"ticket\":%llu}\n",
+                (unsigned long long)r->sequence, r->stage, (unsigned long long)r->monotonicNs,
+                (unsigned long long)r->rawUptimeNs, r->wall,
                 (unsigned long long)r->eventNs, (unsigned)r->type, r->key, r->repeat,
                 (unsigned long long)r->flags, r->tagged, r->sourcePid, r->returned, r->depth,
                 r->enabled, r->secure, r->state.phase, (unsigned long long)r->state.began,
@@ -225,6 +232,21 @@ static void down(CGKeyCode code) { key(code, YES, NO, 0); }
 static void up(CGKeyCode code) { key(code, NO, NO, 0); }
 static void repeat(CGKeyCode code) { key(code, YES, YES, 0); }
 
+static void neutralFlags(void) {
+    require(isFixture(foreground()), @"Fixture focus is required before a test modifier notification");
+    CGEventRef event = CGEventCreateKeyboardEvent(eventSource, kVK_Command, false);
+    require(event != NULL, @"Could not create a modifier notification");
+    CGEventSetType(event, kCGEventFlagsChanged);
+    CGEventSetFlags(event, 0);
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, TestEventTag);
+    unsigned before = neutralFlagsSeen;
+    traceEvent("inject", kCGEventFlagsChanged, event, -1);
+    CGEventPost(kCGHIDEventTap, event);
+    CFRelease(event);
+    require(waitFor(^BOOL { return neutralFlagsSeen > before; }, 2.0),
+            @"The neutral modifier notification did not arrive with unmodified flags");
+}
+
 // Drain only our tagged Command-Space after it has passed Puck. This avoids
 // opening Spotlight/Tinycast or stealing their Carbon registration. It proves
 // passthrough at the Quartz boundary; it does not prove Tinycast compatibility.
@@ -267,6 +289,12 @@ static void suite(void) {
     down(kVK_ANSI_B); expectFront(fixtureB, @"continuous B after pause");
     repeat(kVK_ANSI_B); repeat(kVK_Space); up(kVK_ANSI_B); up(kVK_Space);
     finishCase(@"one held Space supports overlapping B G B and repeats");
+
+    focusA();
+    down(kVK_Space); pump(0.10); neutralFlags(); pump(0.12);
+    down(kVK_ANSI_B); expectFront(fixtureB, @"held Space survives a neutral modifier notification");
+    up(kVK_ANSI_B); up(kVK_Space);
+    finishCase(@"neutral modifier notifications preserve an accepted Space hold");
 
     for (unsigned i = 0; i < holdPairs; i++) {
         BOOL toB = foreground() == fixtureA.processIdentifier;
