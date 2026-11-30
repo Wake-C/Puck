@@ -75,6 +75,9 @@ int main(void) {
     CASE("ordinary typing protection survives listener continuity recovery", "xXsbBS",
          D(0,X), U(10,X), RESET(15),
          D(20,S), D(220,B), U(230,B), U(240,S));
+    CASE("ordinary repeats remain typing after listener recovery", "xxXsbBS",
+         D(0,X), RESET(200), R(500,X), U(510,X),
+         D(520,S), D(720,B), U(730,B), U(740,S));
     printf("%u failures; lowercase=passed down, uppercase=passed up, +=flags, !=activation\n", failures);
     return failures ? 1 : 0;
 }

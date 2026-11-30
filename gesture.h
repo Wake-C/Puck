@@ -30,11 +30,13 @@ typedef bool (*KeyIsDown)(uint16_t key);
 typedef bool (*CanReplaySpace)(void);
 
 static inline void noteTyping(Gesture *g, Edge edge, uint16_t key, uint64_t now, bool repeat) {
+    (void)repeat;
     if (edge == Interrupt || key >= VirtualKeyCount) return;
     const unsigned word = key / 64;
     const uint64_t bit = UINT64_C(1) << (key & 63);
     if (edge == Down) {
-        if (repeat && !(g->typingDown[word] & bit)) return;
+        // A passed plain repeat is text, including when its initial down was a
+        // Command shortcut. Shortcut-owned repeats are consumed before here.
         g->typingDown[word] |= bit;
     } else {
         if (!(g->typingDown[word] & bit)) return;
@@ -53,13 +55,16 @@ static inline void notePassedInput(Gesture *g, Edge edge, uint16_t key, uint64_t
 // Continuity was interrupted. Abandoned shortcut edges must not become typing,
 // and a new physical down must still be able to start immediately.
 static inline void resetGesture(Gesture *g) {
-    uint64_t drain[VirtualKeyCount / 64];
-    for (unsigned i = 0; i < VirtualKeyCount / 64; ++i)
-        drain[i] = g->consumed[i] | g->releaseOnly[i];
     if (g->phase != Idle)
-        drain[SpaceKey / 64] |= UINT64_C(1) << (SpaceKey & 63);
-    *g = (Gesture){0};
-    for (unsigned i = 0; i < VirtualKeyCount / 64; ++i) g->releaseOnly[i] = drain[i];
+        g->releaseOnly[SpaceKey / 64] |= UINT64_C(1) << (SpaceKey & 63);
+    for (unsigned i = 0; i < VirtualKeyCount / 64; ++i) {
+        g->releaseOnly[i] |= g->consumed[i];
+        g->consumed[i] = 0;
+    }
+    g->phase = Idle;
+    g->began = 0;
+    // Known ordinary input remains ordinary input across a tap interruption.
+    // Recovery neither creates a new typing timestamp nor erases a real one.
 }
 
 // Event timestamps in ns from the same Quartz clock. No text is decoded or logged.

@@ -167,7 +167,7 @@ typedef struct { unsigned ms; int key, kind; } Input;
 enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
        DisableTimeout, DisableUserInput, CopyFailure, SecureInput,
        CommandDownKey, CommandUpKey, ShiftDownKey, LostUpKey,
-       DeferLaunches, CompleteLaunch, StopListener };
+       DeferLaunches, CompleteLaunch, StopListener, MouseDown };
 #define D(t,k) {t,k,DownKey}
 #define U(t,k) {t,k,UpKey}
 #define R(t,k) {t,k,RepeatKey}
@@ -183,6 +183,7 @@ enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
 #define DEFER_LAUNCHES(t) {t,0,DeferLaunches}
 #define COMPLETE_LAUNCH(t,index) {t,index,CompleteLaunch}
 #define STOP_LISTENER(t) {t,0,StopListener}
+#define CLICK(t) {t,0,MouseDown}
 #define FIRST_CHORD D(100,S), D(310,B), U(330,B), U(340,S)
 #define NEXT_CHORD D(590,G), U(600,G), U(610,S)
 #define CASE(label,expected,...) do { \
@@ -217,6 +218,12 @@ static int run(const char *label, const char *expected, const Input *inputs, siz
             completeLaunch((NSUInteger)in.key);
         } else if (in.kind == StopListener) {
             sl_stop();
+        } else if (in.kind == MouseDown) {
+            CGEventRef event = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft);
+            if (!event) abort();
+            CGEventSetTimestamp(event, in.ms * 1000000ULL);
+            if (keyboardTap((CGEventTapProxy)&keyboardTap, kCGEventLeftMouseDown, event, keyboardContext)) emit('m');
+            CFRelease(event);
         } else if (in.kind == DisableTimeout || in.kind == DisableUserInput) {
             tapEnabled = false;
             CGEventRef notification = CGEventCreate(NULL);

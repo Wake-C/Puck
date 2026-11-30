@@ -70,12 +70,14 @@ static NSRunningApplication *openFixture(NSString *name) {
     __block NSRunningApplication *opened = nil;
     __block NSError *failure = nil;
     __block BOOL done = NO;
+    __block BOOL abandoned = NO;
     NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
     config.activates = YES;
     config.createsNewApplicationInstance = YES;
     config.arguments = @[@"--event-log", log];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:config completionHandler:^(NSRunningApplication *app, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (abandoned) { [app terminate]; return; }
             opened = [app retain];
             failure = [error retain];
             done = YES;
@@ -85,14 +87,20 @@ static NSRunningApplication *openFixture(NSString *name) {
     while (!done && CFAbsoluteTimeGetCurrent() < until) pump(0.01);
     NSString *message = [NSString stringWithFormat:@"Could not launch %@: %@", name, failure ?: @"no completion"];
     [failure release];
-    require(done && opened.processIdentifier > 0, message);
-    BOOL responderReady = waitFor(^BOOL {
-        NSString *value = [NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:NULL];
-        return value.intValue == opened.processIdentifier;
-    }, 4.0);
-    if (!responderReady) { [opened terminate]; [opened release]; }
-    require(responderReady, [NSString stringWithFormat:@"%@ never confirmed first-responder readiness", name]);
-    expectFront(opened, [name stringByAppendingString:@" ready foreground"]);
+    @try {
+        require(done && opened.processIdentifier > 0, message);
+        BOOL responderReady = waitFor(^BOOL {
+            NSString *value = [NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:NULL];
+            return value.intValue == opened.processIdentifier;
+        }, 4.0);
+        require(responderReady, [NSString stringWithFormat:@"%@ never confirmed first-responder readiness", name]);
+        expectFront(opened, [name stringByAppendingString:@" ready foreground"]);
+    } @catch (NSException *exception) {
+        abandoned = YES;
+        [opened terminate];
+        [opened release];
+        @throw;
+    }
     return opened;
 }
 
