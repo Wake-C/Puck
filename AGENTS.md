@@ -22,11 +22,16 @@ repeated mistake classes with their enforcement and historical counterexamples.
 | Swallowed trigger cleanup cannot block a fresh Space hold or become ordinary typing. | Per-key ownership in `gesture.h`; `make test-gesture` checks overlapping holds, fresh downs, orphan releases, and lost ups. |
 | A completion activates only the latest request. Later delivered input and ordinary Space replay supersede it. | The outer callback finalizes actual delivery; activation tickets reject stale completions. `make test-native` checks ordinary input, system shortcuts, replay, no mappings, Secure Input, and preserved shortcut cleanup. |
 
+Changes to `gesture.h` or its event contract also use the project-local
+`verify-puck-gestures` skill. Its coverage record and sync commit identify when
+the bounded model last matched production C. See `tests/formal/README.md`.
+
 ## Commands and evidence
 
 | Command | Evidence |
 | --- | --- |
 | `make test-gesture` | Portable recognizer behavior. |
+| `make verify-gesture` | Bounded production C proof, reachable goals, mutation witnesses, and restored-source checks with CBMC 6.11.0. |
 | `make test-native` | All callback regressions and application-panel tests on macOS. System services are substituted. |
 | `make test` | Recognizer, native boundary, and Go tests on macOS. |
 | `python3 tests/correct_history.py` | Current portable behavior passes; real pre-fix source fails the named repeat and recovery traces. |

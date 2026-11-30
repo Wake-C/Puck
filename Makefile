@@ -42,3 +42,7 @@ test-secure-mouse-delivery:
 	mkdir -p build/interrogate
 	$(CC) -Wall -Wextra -Werror tests/interrogate/secure_mouse_delivery_probe.m -framework Cocoa -framework ApplicationServices -framework Carbon -o build/interrogate/secure-mouse-delivery-probe
 	./build/interrogate/secure-mouse-delivery-probe
+
+.PHONY: verify-gesture
+verify-gesture:
+	python3 tests/formal/verify.py --mutations

@@ -63,10 +63,14 @@ a new down, remain event-continuity boundaries that require native evidence.
 | Command | Evidence |
 | --- | --- |
 | `make test-gesture` | Original regressions, independent adversarial traces, and deterministic user scripts against the production recognizer |
+| `make verify-gesture` | CBMC checks production C within explicit bounds and proves each behavioral assertion fails on a temporary production mutation |
 | `make test-native` | macOS compilation and callback/focus/launch boundary tests with explicitly substituted system services |
 | `make test` | Recognizer, native boundary, and Go tests on macOS |
 | `make build-e2e` | Compile the production listener and two isolated fixture applications |
 | `make test-e2e` | Real Quartz delivery and real foreground checks using synthetic input on an authorized macOS desktop |
+
+See [formal verification](tests/formal/README.md) for symbolic bounds, replay
+assumptions, exact tool version, and coverage limits.
 
 The generated user scripts compare application actions and ordinary downstream
 edges, not internal phases or counters. Seeds and timing parameters are printed
