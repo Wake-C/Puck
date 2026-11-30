@@ -114,7 +114,7 @@ static bool physicallyDown(uint16_t key) {
     return CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, key);
 }
 
-static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
+static CGEventRef filterInput(CGEventType type, CGEventRef e, bool *replaySpace) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         // Event continuity was lost; never replay stale input into a different context.
         clearPending(); resetGesture(&gesture);
@@ -139,14 +139,6 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
     Action action = stepWithTyping(&gesture, &timing, edge, key, CGEventGetTimestamp(e),
                          edge == Down && CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat),
                          plain, target != nil, typingEligible, physicallyDown, canReplayPendingSpace);
-    // A new action delivered to another app supersedes an unfinished launch.
-    // Releases and swallowed shortcut edges only finish the existing press;
-    // they must not cancel it or the next held-Space choice.
-    const bool newInput = edge == Down || type == kCGEventLeftMouseDown ||
-                         type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
-    // Replay also delivers a new ordinary Space down, even when the current
-    // event is its up or a modifier change.
-    if (action == ReplayThenPass || (action == Pass && newInput)) ++latestActivation;
     switch (action) {
         case HoldSpace:
             clearPending();
@@ -158,7 +150,6 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
                     if (!pending) {
                         gesture.phase = Idle;
                         noteTyping(&gesture, Down, SpaceKey, CGEventGetTimestamp(e), false);
-                        ++latestActivation;
                         return e;
                     }
                     pendingOwner = [owner retain];
@@ -166,9 +157,7 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
             }
             return NULL;
         case ReplayThenPass:
-            // Quartz orders this before the returned event and downstream of this tap.
-            CGEventTapPostEvent(proxy, pending);
-            clearPending();
+            *replaySpace = true;
             return e;
         case Activate: {
             clearPending();
@@ -199,6 +188,19 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
             if (pending && gesture.phase != Pending) clearPending();
             return e;
     }
+}
+
+static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
+    bool replaySpace = false;
+    CGEventRef passed = filterInput(type, e, &replaySpace);
+    const bool newInput = type == kCGEventKeyDown || type == kCGEventLeftMouseDown ||
+                         type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
+    if (replaySpace || (passed && newInput)) ++latestActivation;
+    if (replaySpace) {
+        CGEventTapPostEvent(proxy, pending);
+        clearPending();
+    }
+    return passed;
 }
 
 void sl_stop(void) {

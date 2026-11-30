@@ -1,7 +1,11 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 
 static const int64_t ProbeTag = INT64_C(0x5055434b49324d);
 static CFMachPortRef mouseTap;
@@ -78,8 +82,49 @@ static int blocked(const char *reason) {
     return 77;
 }
 
-int main(void) {
+static int ownSecureInput(void) {
+    if (IsSecureEventInputEnabled()) return blocked("another process already owns Secure Input");
+    const OSStatus enabled = EnableSecureEventInput();
+    if (enabled != noErr) {
+        printf("BLOCKED EnableSecureEventInput returned %d\n", (int)enabled);
+        return 77;
+    }
+    const bool active = IsSecureEventInputEnabled();
+    printf("READY secure_input=%u\n", active ? 1u : 0u);
+    fflush(stdout);
+    struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN | POLLHUP};
+    const int waited = poll(&input, 1, 10000);
+    const OSStatus disabled = DisableSecureEventInput();
+    printf("CLEANUP DisableSecureEventInput=%d secure_input=%u\n",
+           (int)disabled, IsSecureEventInputEnabled() ? 1u : 0u);
+    fflush(stdout);
+    return !active || waited <= 0 || disabled != noErr ? 1 : 0;
+}
+
+static bool childLine(NSFileHandle *handle, char *buffer, size_t capacity) {
+    const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+    size_t used = 0;
+    const int fd = handle.fileDescriptor;
+    while (used + 1 < capacity && CFAbsoluteTimeGetCurrent() < deadline) {
+        struct pollfd input = {.fd = fd, .events = POLLIN | POLLHUP};
+        int available = poll(&input, 1, 20);
+        if (available < 0 && errno == EINTR) continue;
+        if (available < 0) return false;
+        if (!available) continue;
+        char byte;
+        const ssize_t amount = read(fd, &byte, 1);
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount != 1) return false;
+        if (byte == '\n') { buffer[used] = '\0'; return true; }
+        buffer[used++] = byte;
+    }
+    return false;
+}
+
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "--secure-owner")) return ownSecureInput();
+        if (argc != 1) { fputs("Usage: secure-mouse-delivery-probe\n", stderr); return 2; }
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
@@ -93,7 +138,9 @@ int main(void) {
         if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft))
             return blocked("the left mouse button is already held");
 
-        bool ownsSecureInput = false;
+        NSTask *secureOwner = nil;
+        NSPipe *ownerInput = nil, *ownerOutput = nil;
+        bool ownerStarted = false;
         int status = 77;
         @try {
             const CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) |
@@ -112,31 +159,45 @@ int main(void) {
                 return blocked("baseline tagged mouse delivery was not established");
             puts("PREFLIGHT baseline_mouse_pair=observed secure_input=0");
 
-            const OSStatus enabled = EnableSecureEventInput();
-            if (enabled != noErr) {
-                printf("BLOCKED EnableSecureEventInput returned %d\n", (int)enabled);
-                return 77;
-            }
-            ownsSecureInput = true;
+            secureOwner = [NSTask new];
+            ownerInput = [NSPipe pipe];
+            ownerOutput = [NSPipe pipe];
+            secureOwner.executableURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[0]]];
+            secureOwner.arguments = @[@"--secure-owner"];
+            secureOwner.standardInput = ownerInput;
+            secureOwner.standardOutput = ownerOutput;
+            if (![secureOwner launchAndReturnError:NULL])
+                return blocked("the isolated Secure Input owner could not start");
+            ownerStarted = true;
+            char ready[128];
+            if (!childLine(ownerOutput.fileHandleForReading, ready, sizeof ready))
+                return blocked("the isolated Secure Input owner did not report readiness");
+            printf("OWNER %s\n", ready);
+            if (strcmp(ready, "READY secure_input=1"))
+                return blocked("the isolated process did not enable Secure Input");
             if (!IsSecureEventInputEnabled())
-                return blocked("Secure Input did not become active after EnableSecureEventInput");
+                return blocked("the observing process does not see Secure Input enabled");
             securePhase = true;
-            puts("ENABLED secure_input=1");
+            puts("ENABLED separate_process=1 secure_input=1");
             if (!deliverPair() || interruptions)
                 return blocked("tagged mouse delivery was absent or interrupted while Secure Input was active");
             if (secureDowns != 1 || secureUps != 1) {
                 puts("BLOCKED delivered mouse events did not observe Secure Input active");
                 return 77;
             }
-            puts("PASSED real Quartz delivered a tagged mouse-down and mouse-up while Secure Input was active; both were consumed by the probe");
             status = 0;
         } @finally {
-            if (ownsSecureInput) {
-                const OSStatus disabled = DisableSecureEventInput();
-                printf("CLEANUP DisableSecureEventInput=%d secure_input=%u\n",
-                       (int)disabled, IsSecureEventInputEnabled() ? 1u : 0u);
-                if (disabled != noErr) status = 1;
+            if (ownerStarted) {
+                [ownerInput.fileHandleForWriting closeFile];
+                char cleanup[128];
+                if (childLine(ownerOutput.fileHandleForReading, cleanup, sizeof cleanup))
+                    printf("OWNER %s\n", cleanup);
+                const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+                while (secureOwner.running && CFAbsoluteTimeGetCurrent() < deadline) pump(0.01);
+                if (secureOwner.running) { [secureOwner terminate]; status = 1; }
+                else if (secureOwner.terminationStatus != 0) status = 1;
             }
+            [secureOwner release];
             if (mouseSource) {
                 CFRunLoopRemoveSource(CFRunLoopGetMain(), mouseSource, kCFRunLoopCommonModes);
                 CFRelease(mouseSource);
@@ -144,6 +205,10 @@ int main(void) {
             if (mouseTap) { CFMachPortInvalidate(mouseTap); CFRelease(mouseTap); }
             if (injectionSource) CFRelease(injectionSource);
         }
+        if (status == 0)
+            puts("PASSED real Quartz delivered a tagged mouse-down and mouse-up while another process owned Secure Input; both were consumed by the probe");
+        else if (status == 1)
+            puts("FAILED the isolated Secure Input owner did not complete cleanly");
         return status;
     }
 }
