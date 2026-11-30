@@ -22,9 +22,16 @@ ordinary typing protection are separate from that lifetime.
    Unrelated releases do not cancel an accepted Space hold.
 7. Command/Control shortcuts pass through and do not count as text. Shift and
    Option remain eligible for text input. A release belongs to its original
-   down, even if the modifiers changed before that release.
+   down, even if the modifiers changed before that release. An ordinary repeat
+   after releasing Command/Control is text and starts typing protection.
 8. An interrupted listener drains abandoned shortcut edges and permits a new
    physical hold. Recovery does not turn old shortcut cleanup into typing.
+   It also preserves the configured protection for genuine typing already seen.
+9. Asynchronous application opens may complete out of order. Only the current
+   request may explicitly activate its target. A later mapped request, ordinary
+   input, system shortcut, mouse click, or stopping the listener supersedes an
+   outstanding request. Shortcut repeats/releases and a new pending Space hold
+   do not cancel it. Replaying an ordinary Space does supersede it.
 
 For example, with a 200 ms hold delay:
 
@@ -67,6 +74,10 @@ The native integration harness reports `PASSED`, `FAILED`, or `BLOCKED` and
 records source hashes. Lack of an interactive desktop or required permissions
 is a blocker, never a pass. See [native acceptance](tests/macos/README.md) for
 its bounded behavior and evidence limits.
+
+The [Arena review](ARENA_REVIEW.md) records the independent adversaries,
+run-proven findings, fixes, and before/after evidence. Its retained regressions
+run through `make test-gesture` and `make test-native`.
 
 A release-level claim for an intermittent field failure additionally requires
 the affected Mac, the exact candidate binary, real target applications, ordinary
