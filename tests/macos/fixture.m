@@ -3,11 +3,13 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 // This fixture records only events emitted by the bounded E2E harness. It never
 // records real user keys or text, and has no text editor or network capability.
 static const int64_t TestEventTag = INT64_C(0x5055434b453245);
 static FILE *eventLog;
+static NSString *eventLogPath;
 
 @interface FixtureView : NSView
 @end
@@ -39,7 +41,11 @@ static FILE *eventLog;
     [view addSubview:label];
     self.window.contentView = view;
     [self.window makeKeyAndOrderFront:nil];
-    [self.window makeFirstResponder:view];
+    if ([self.window makeFirstResponder:view]) {
+        NSString *ready = [NSString stringWithFormat:@"%d\n", getpid()];
+        [ready writeToFile:[eventLogPath stringByAppendingString:@".ready"]
+                 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
 @end
@@ -50,6 +56,7 @@ int main(int argc, const char *argv[]) {
         for (int i = 1; i + 1 < argc; i++)
             if (!strcmp(argv[i], "--event-log")) { logPath = argv[i + 1]; break; }
         if (!logPath) return 2;
+        eventLogPath = [[NSString stringWithUTF8String:logPath] copy];
         eventLog = fopen(logPath, "a");
         if (!eventLog) return 2;
         [NSApplication sharedApplication];
@@ -59,6 +66,7 @@ int main(int argc, const char *argv[]) {
         [NSApp run];
         [delegate release];
         fclose(eventLog);
+        [eventLogPath release];
     }
     return 0;
 }

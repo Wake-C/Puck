@@ -10,9 +10,27 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 root="$PWD/build/macos-e2e"
 mkdir -p "$root"
+python3 - "$root/source-manifest.json" <<'PY'
+import hashlib, json, pathlib, subprocess, sys
+paths = ['gesture.h', 'input_darwin.m', 'tests/macos/harness.m',
+         'tests/macos/fixture.m', 'tests/macos/run.sh']
+manifest = {
+    'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+    'working_tree_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], text=True)),
+    'source_sha256': {p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in paths},
+}
+pathlib.Path(sys.argv[1]).write_text(json.dumps(manifest, indent=2) + '\n')
+PY
 cc=${CC:-clang}
 "$cc" -Wall -Wextra -Werror -Wno-unused-parameter tests/macos/fixture.m -framework Cocoa -framework ApplicationServices -o "$root/fixture"
 "$cc" -Wall -Wextra -Werror -Wno-unused-parameter tests/macos/harness.m -framework Cocoa -framework ApplicationServices -framework Carbon -o "$root/harness"
+python3 - "$root/source-manifest.json" <<'PY'
+import hashlib, json, pathlib, sys
+manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
+for path, expected in manifest['source_sha256'].items():
+    if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() != expected:
+        raise SystemExit('Build source changed while compiling: ' + path)
+PY
 for item in FixtureA FixtureB PuckInputHarness; do
     app="$root/$item.app"
     mkdir -p "$app/Contents/MacOS"

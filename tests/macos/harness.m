@@ -13,6 +13,10 @@ static NSRunningApplication *fixtureA, *fixtureB;
 static CGEventSourceRef eventSource;
 static NSString *testRoot;
 static NSMutableArray *results;
+static NSMutableArray *foregroundChecks;
+static bool syntheticHeld[VirtualKeyCount];
+static CFAbsoluteTime started;
+static NSString *receiverPrefix = @"";
 static NSUInteger commandEdges;
 static CFMachPortRef commandSink;
 static CFRunLoopSourceRef commandSource;
@@ -27,6 +31,12 @@ static void require(BOOL condition, NSString *message) {
     if (!condition) @throw [NSException exceptionWithName:@"PuckE2EFailure" reason:message userInfo:nil];
 }
 
+static BOOL waitFor(BOOL (^predicate)(void), double seconds) {
+    CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + seconds;
+    while (!predicate() && CFAbsoluteTimeGetCurrent() < until) pump(0.005);
+    return predicate();
+}
+
 static pid_t foreground(void) {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
 }
@@ -39,6 +49,8 @@ static void expectFront(NSRunningApplication *app, NSString *label) {
     CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 2.0;
     while (foreground() != app.processIdentifier && CFAbsoluteTimeGetCurrent() < until) pump(0.005);
     pid_t actual = foreground();
+    [foregroundChecks addObject:@{@"check":label, @"expected_pid":@(app.processIdentifier),
+                                  @"actual_pid":@(actual), @"passed":@(actual == app.processIdentifier)}];
     require(actual == app.processIdentifier,
             [NSString stringWithFormat:@"%@: expected foreground PID %d, got %d", label, app.processIdentifier, actual]);
 }
@@ -52,6 +64,8 @@ static void finishCase(NSString *label) {
 static NSRunningApplication *openFixture(NSString *name) {
     NSURL *url = [NSURL fileURLWithPath:[testRoot stringByAppendingPathComponent:[name stringByAppendingString:@".app"]]];
     NSString *log = [testRoot stringByAppendingPathComponent:[name stringByAppendingString:@".events"]];
+    NSString *ready = [log stringByAppendingString:@".ready"];
+    [NSFileManager.defaultManager removeItemAtPath:ready error:NULL];
     [@"" writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     __block NSRunningApplication *opened = nil;
     __block NSError *failure = nil;
@@ -72,6 +86,13 @@ static NSRunningApplication *openFixture(NSString *name) {
     NSString *message = [NSString stringWithFormat:@"Could not launch %@: %@", name, failure ?: @"no completion"];
     [failure release];
     require(done && opened.processIdentifier > 0, message);
+    BOOL responderReady = waitFor(^BOOL {
+        NSString *value = [NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:NULL];
+        return value.intValue == opened.processIdentifier;
+    }, 4.0);
+    if (!responderReady) { [opened terminate]; [opened release]; }
+    require(responderReady, [NSString stringWithFormat:@"%@ never confirmed first-responder readiness", name]);
+    expectFront(opened, [name stringByAppendingString:@" ready foreground"]);
     return opened;
 }
 
@@ -84,6 +105,7 @@ static void focusA(void) {
     [fixtureA activateWithOptions:0];
     expectFront(fixtureA, @"fixture setup");
     pump(0.25);
+    require(foreground() == fixtureA.processIdentifier, @"Fixture lost foreground during setup settling");
 }
 
 static void key(CGKeyCode keycode, BOOL down, BOOL repeat, CGEventFlags flags) {
@@ -94,6 +116,7 @@ static void key(CGKeyCode keycode, BOOL down, BOOL repeat, CGEventFlags flags) {
     CGEventSetIntegerValueField(event, kCGEventSourceUserData, TestEventTag);
     CGEventSetIntegerValueField(event, kCGKeyboardEventAutorepeat, repeat);
     CGEventPost(kCGHIDEventTap, event);
+    syntheticHeld[keycode] = down;
     CFRelease(event);
     pump(0.005);
 }
@@ -122,17 +145,21 @@ static CGEventRef drainCommand(CGEventTapProxy proxy, CGEventType type, CGEventR
 
 static void suite(void) {
     focusA();
-    down(kVK_Space); pump(0.04); up(kVK_Space); pump(0.1);
-    require([received(@"FixtureA") isEqualToString:@"down 49 0\nup 49 0\n"], @"Single Space did not arrive exactly once in the receiver");
+    NSString *singleExpected = [receiverPrefix stringByAppendingString:@"down 49 0\nup 49 0\n"];
+    down(kVK_Space); pump(0.04); up(kVK_Space);
+    require(waitFor(^BOOL { return [received(@"FixtureA") isEqualToString:singleExpected]; }, 2.0),
+            @"Single Space did not arrive exactly once in the receiver");
     finishCase(@"single Space preserved at real recipient");
     pump(0.25);
 
-    down(kVK_Space); pump(0.04); down(kVK_ANSI_X); up(kVK_ANSI_X); up(kVK_Space); pump(0.1);
-    require([received(@"FixtureA") hasSuffix:@"down 49 0\ndown 7 0\nup 7 0\nup 49 0\n"], @"Space replay and ordinary key order differ at the receiver");
+    NSString *beforeRoll = received(@"FixtureA");
+    NSString *expectedRoll = [beforeRoll stringByAppendingString:@"down 49 0\ndown 7 0\nup 7 0\nup 49 0\n"];
+    down(kVK_Space); pump(0.04); down(kVK_ANSI_X); up(kVK_ANSI_X); up(kVK_Space);
+    require(waitFor(^BOOL { return [received(@"FixtureA") isEqualToString:expectedRoll]; }, 2.0),
+            @"Space replay and ordinary key order differ at the receiver");
     finishCase(@"ordinary early roll preserves replay order");
     pump(0.25);
-    NSUInteger aBefore = received(@"FixtureA").length;
-    NSUInteger bBefore = received(@"FixtureB").length;
+    NSString *expectedInput = [receiverPrefix stringByAppendingString:@"down 49 0\nup 49 0\ndown 49 0\ndown 7 0\nup 7 0\nup 49 0\n"];
 
     down(kVK_Space); pump(0.22); down(kVK_ANSI_B); expectFront(fixtureB, @"continuous B");
     down(kVK_ANSI_G); expectFront(fixtureA, @"continuous G while B held");
@@ -171,34 +198,52 @@ static void suite(void) {
     finishCase(@"same trigger can activate again on a fresh hold");
 
     for (unsigned i = 0; i < 20; i++) {
-        focusA();
+        [fixtureB activateWithOptions:0];
+        expectFront(fixtureB, @"burst setup differs from final target");
+        pump(0.25);
+        require(foreground() == fixtureB.processIdentifier, @"Burst setup lost its distinct starting foreground");
         down(kVK_Space); pump(0.22); down(kVK_ANSI_B); down(kVK_ANSI_G);
-        up(kVK_ANSI_B); up(kVK_ANSI_G); up(kVK_Space); pump(0.3);
+        up(kVK_ANSI_B); up(kVK_ANSI_G); up(kVK_Space);
         expectFront(fixtureA, @"fast burst final request");
-        pump(0.2);
-        require(foreground() == fixtureA.processIdentifier, @"An older activation stole focus after the final request");
+        CFAbsoluteTime stableUntil = CFAbsoluteTimeGetCurrent() + 2.0;
+        while (CFAbsoluteTimeGetCurrent() < stableUntil) {
+            pump(0.01);
+            require(foreground() == fixtureA.processIdentifier, @"An older activation stole focus after the final request");
+        }
     }
     finishCase(@"20 rapid B G bursts settle on the final requested app");
 
     pump(0.1);
-    require(received(@"FixtureA").length == aBefore && received(@"FixtureB").length == bBefore,
+    require([received(@"FixtureA") isEqualToString:expectedInput] && [received(@"FixtureB") isEqualToString:@""],
             @"Shortcut edges leaked to a fixture app");
     finishCase(@"shortcut edges never become ordinary fixture input");
 
     key(kVK_Space, YES, NO, kCGEventFlagMaskCommand);
-    key(kVK_Space, NO, NO, kCGEventFlagMaskCommand); pump(0.1);
+    key(kVK_Space, NO, NO, kCGEventFlagMaskCommand); pump(0.01);
     require(commandEdges == 2, @"Command Space did not pass Puck to the downstream Quartz observer");
     finishCase(@"Command Space passes through the actual tap");
+    down(kVK_Space); pump(0.22); down(kVK_ANSI_B);
+    expectFront(fixtureB, @"ordinary hold immediately after Command Space");
+    up(kVK_ANSI_B); up(kVK_Space);
+    finishCase(@"Command Space creates no cooldown before a new ordinary hold");
+    pump(0.1);
+    require([received(@"FixtureA") isEqualToString:expectedInput] && [received(@"FixtureB") isEqualToString:@""],
+            @"Final shortcut edges leaked to a fixture app");
 }
 
 static void report(NSString *status, NSString *reason) {
     const char *commit = getenv("PUCK_TEST_COMMIT");
+    NSData *manifestData = [NSData dataWithContentsOfFile:[testRoot stringByAppendingPathComponent:@"source-manifest.json"]];
+    id manifest = manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:NULL] : nil;
     NSDictionary *value = @{
         @"status":status, @"reason":reason ?: @"",
         @"kind":@"real-macOS-Quartz-with-synthetic-input",
         @"physical_keyboard_tested":@NO, @"tinycast_end_to_end_tested":@NO,
         @"commit":commit ? [NSString stringWithUTF8String:commit] : @"unknown",
+        @"source_manifest":[manifest isKindOfClass:NSDictionary.class] ? manifest : @{@"missing":@YES},
         @"os":NSProcessInfo.processInfo.operatingSystemVersionString,
+        @"duration_seconds":@(CFAbsoluteTimeGetCurrent() - started),
+        @"foreground_checks":foregroundChecks ?: @[],
         @"cases":results ?: @[]
     };
     NSData *json = [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingPrettyPrinted error:NULL];
@@ -212,6 +257,8 @@ int main(int argc, const char *argv[]) {
         if (argc != 2) { fprintf(stderr, "Usage: PuckInputHarness <fixture directory>\n"); return 2; }
         testRoot = [[NSString stringWithUTF8String:argv[1]] copy];
         results = [NSMutableArray new];
+        foregroundChecks = [NSMutableArray new];
+        started = CFAbsoluteTimeGetCurrent();
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
@@ -219,9 +266,20 @@ int main(int argc, const char *argv[]) {
             report(@"BLOCKED", @"Accessibility and event-post permission are required. No permissions or TCC database were changed.");
             return 77;
         }
+        if (IsSecureEventInputEnabled()) {
+            report(@"BLOCKED", @"Secure Input is active; no keys were injected and the setting was not changed.");
+            return 77;
+        }
         if (sl_other() || [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.solo.puck"].count) {
             report(@"BLOCKED", @"A daily launcher is running. Stop it in an authorized desktop session before this isolated test.");
             return 77;
+        }
+        for (NSString *name in @[@"FixtureA", @"FixtureB"]) {
+            NSString *identifier = [@"local.puck.e2e." stringByAppendingString:name];
+            if ([NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].count) {
+                report(@"BLOCKED", @"An earlier test fixture is still running; no existing instance was reused or terminated.");
+                return 77;
+            }
         }
         if (foreground() <= 0 || [NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier isEqualToString:@"com.apple.loginwindow"]) {
             report(@"BLOCKED", @"An unlocked interactive macOS desktop is required.");
@@ -231,15 +289,21 @@ int main(int argc, const char *argv[]) {
         @try {
             fixtureA = openFixture(@"FixtureA");
             fixtureB = openFixture(@"FixtureB");
+            eventSource = CGEventSourceCreate(kCGEventSourceStatePrivate);
+            require(eventSource != NULL, @"Could not create the synthetic event source");
+            CGEventSourceSetLocalEventsSuppressionInterval(eventSource, 0);
+            focusA();
+            down(kVK_ANSI_X); up(kVK_ANSI_X);
+            receiverPrefix = @"down 7 0\nup 7 0\n";
+            require(waitFor(^BOOL { return [received(@"FixtureA") isEqualToString:receiverPrefix]; }, 2.0),
+                    @"Input preflight failed before Puck started: injection, tagging, or fixture delivery is unavailable");
+            finishCase(@"independent injection and receiver preflight before Puck starts");
             char *paths[] = {(char *)[testRoot stringByAppendingPathComponent:@"FixtureB.app"].UTF8String,
                              (char *)[testRoot stringByAppendingPathComponent:@"FixtureA.app"].UTF8String};
             uint16_t keys[] = {kVK_ANSI_B, kVK_ANSI_G};
             sl_set(keys, paths, 2); sl_timing(200, 200);
             const char *failure = sl_start();
             require(failure == NULL, failure ? [NSString stringWithUTF8String:failure] : @"");
-            eventSource = CGEventSourceCreate(kCGEventSourceStatePrivate);
-            require(eventSource != NULL, @"Could not create the synthetic event source");
-            CGEventSourceSetLocalEventsSuppressionInterval(eventSource, 0);
             CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
             commandSink = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionDefault, mask, drainCommand, NULL);
             require(commandSink != NULL, @"Could not create the bounded downstream Command-Space observer");
@@ -256,10 +320,10 @@ int main(int argc, const char *argv[]) {
             // Only release synthetic keys while a fixture owns focus. No user
             // application receives cleanup input after an external focus change.
             if (eventSource && isFixture(foreground())) {
-                for (unsigned i = 0; i < 3; i++) {
-                    CGKeyCode code = i == 0 ? kVK_Space : i == 1 ? kVK_ANSI_B : kVK_ANSI_G;
+                for (CGKeyCode code = 0; code < VirtualKeyCount; code++) {
+                    if (!syntheticHeld[code]) continue;
                     CGEventRef event = CGEventCreateKeyboardEvent(eventSource, code, false);
-                    if (event) { CGEventSetFlags(event, 0); CGEventSetIntegerValueField(event, kCGEventSourceUserData, TestEventTag); CGEventPost(kCGHIDEventTap, event); CFRelease(event); }
+                    if (event) { CGEventSetFlags(event, 0); CGEventSetIntegerValueField(event, kCGEventSourceUserData, TestEventTag + 1); CGEventPost(kCGHIDEventTap, event); CFRelease(event); }
                 }
                 pump(0.05);
             }

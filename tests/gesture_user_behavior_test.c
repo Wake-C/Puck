@@ -227,7 +227,7 @@ static void same_key_represses(Harness *h) {
 }
 
 static void quick_space_typing(Harness *h) {
-    ready(h);
+    /* Plain taps work immediately after the previous script, with no pause. */
     unsigned taps = 1 + pick(h, 5);
     for (unsigned i = 0; i < taps; ++i) {
         ordinary(h, Down, SpaceKey, pick(h, 20), false, true);
@@ -238,7 +238,6 @@ static void quick_space_typing(Harness *h) {
 /* The user types a space and the next letter before hold delay, including both
  * common release orders. The mapped letter is still ordinary text. */
 static void rolling_text(Harness *h) {
-    ready(h);
     uint16_t key = mappings[pick(h, MappingCount)];
     ordinary(h, Down, SpaceKey, 0, false, true);
     ordinary(h, Down, key, pick(h, h->hold), false, true);
@@ -267,6 +266,13 @@ static void protected_typing(Harness *h) {
 
 static void command_space(Harness *h) {
     ready(h);
+    if (pick(h, 2)) {
+        /* Open the system launcher while the last app trigger is still down. */
+        uint16_t previous = mappings[pick(h, MappingCount)];
+        silent(h, Down, SpaceKey, 0, false);
+        launch(h, previous, h->hold);
+        silent(h, Up, SpaceKey, 0, false);
+    }
     system_shortcut(h, Interrupt, Command, 0, false, false);
     system_shortcut(h, Down, SpaceKey, pick(h, 20), false, false);
     unsigned repeats = pick(h, 4);
@@ -283,9 +289,10 @@ static void command_space(Harness *h) {
     /* Cmd+Space is a system shortcut, so it must not create a typing cooldown. */
     uint16_t key = mappings[pick(h, MappingCount)];
     silent(h, Down, SpaceKey, pick(h, 16), false);
+    if (physical[key]) silent(h, Up, key, 0, false);
     launch(h, key, h->hold);
     silent(h, Up, SpaceKey, 0, false);
-    silent(h, Up, key, pick(h, 10), false);
+    release_triggers(h);
 }
 
 static void modified_text(Harness *h) {

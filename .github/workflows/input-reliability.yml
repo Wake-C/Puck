@@ -25,8 +25,28 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - name: Compile and test native boundaries
         run: make test-native
+      - name: Confirm activation-order tests reject the old implementation
+        run: |
+          git show ee9f19b9204a3f4efbfb15865f3e39ac7beb8e16:input_darwin.m > build/input-before-order.m
+          cc -Wall -Wextra -Werror -Wno-unused-parameter -I. '-DPUCK_INPUT_IMPLEMENTATION="../build/input-before-order.m"' tests/input_focus_test.m -framework Cocoa -framework ApplicationServices -framework Carbon -o build/input-before-order-test
+          if ./build/input-before-order-test > build/input-before-order.txt 2>&1; then
+            echo "The old activation implementation unexpectedly passed the regression tests."
+            exit 1
+          fi
+          cat build/input-before-order.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          failures = [line for line in Path('build/input-before-order.txt').read_text().splitlines() if line.startswith('FAIL ')]
+          expected = [
+              'FAIL an older asynchronous launch cannot take focus after the newer target:',
+              'FAIL stopping the listener invalidates an outstanding activation:',
+          ]
+          assert len(failures) == 2 and all(any(line.startswith(prefix) for line in failures) for prefix in expected), failures
+          PY
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -53,5 +73,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: quartz-integration-result
-          path: build/macos-e2e/result.json
+          path: |
+            build/macos-e2e/result.json
+            build/macos-e2e/source-manifest.json
+            build/macos-e2e/*.events
           if-no-files-found: warn

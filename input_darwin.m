@@ -15,6 +15,9 @@ static bool anyTarget;
 static id launchObserver, focusObserver;
 static id permissionObserver;
 static bool permissionDeparted;
+// Monotonic intent identity, owned by the main run loop. System launch
+// completions can run out of order on a concurrent queue.
+static uint64_t latestActivation;
 static NSString *const original = @"name.guoc.SpaceLauncher";
 
 static void onMain(dispatch_block_t f) {
@@ -154,17 +157,28 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
             CGEventTapPostEvent(proxy, pending);
             clearPending();
             return e;
-        case Activate:
+        case Activate: {
             clearPending();
+            const uint64_t ticket = ++latestActivation;
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (ticket != latestActivation || !tap) return;
                 NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
-                config.activates = YES;
+                // Launching must not independently steal focus after a newer
+                // command. Only the current completed intent may activate.
+                config.activates = NO;
                 config.createsNewApplicationInstance = NO;
                 [[NSWorkspace sharedWorkspace] openApplicationAtURL:target configuration:config completionHandler:^(NSRunningApplication *app, NSError *err) {
-                    if (err) dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); NSLog(@"Application activation failed: %@", err.localizedDescription); });
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (ticket != latestActivation || !tap) return;
+                        if (err || !app || ![app activateWithOptions:0]) {
+                            NSBeep();
+                            NSLog(@"Application activation failed: %@", err ? err.localizedDescription : @"macOS did not accept activation");
+                        }
+                    });
                 }];
             });
             return NULL;
+        }
         case Consume: return NULL;
         case Pass:
             // A fresh press can supersede a pending Space whose up was lost.
@@ -176,6 +190,7 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
 
 void sl_stop(void) {
     onMain(^{
+        ++latestActivation;
         if (!tap) return;
         NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
         [center removeObserver:launchObserver]; launchObserver = nil;
