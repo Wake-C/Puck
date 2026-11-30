@@ -41,6 +41,7 @@ jobs:
       - name: Verify event delivery and actual foreground apps
         env:
           PUCK_TEST_COMMIT: ${{ github.sha }}
+          PUCK_TEST_HOLD_PAIRS: '600'
         run: build/macos-e2e/PuckInputHarness.app/Contents/MacOS/PuckInputHarness "$PWD/build/macos-e2e"
       - name: Save explicit integration result, including permission blockers
         if: always()

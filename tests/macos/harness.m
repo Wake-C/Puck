@@ -34,6 +34,7 @@ static bool syntheticHeld[VirtualKeyCount];
 static CFAbsoluteTime started;
 static NSString *receiverPrefix = @"";
 static NSUInteger commandEdges;
+static unsigned holdPairs = 60;
 static CFMachPortRef commandSink;
 static CFRunLoopSourceRef commandSource;
 
@@ -267,7 +268,7 @@ static void suite(void) {
     repeat(kVK_ANSI_B); repeat(kVK_Space); up(kVK_ANSI_B); up(kVK_Space);
     finishCase(@"one held Space supports overlapping B G B and repeats");
 
-    for (unsigned i = 0; i < 60; i++) {
+    for (unsigned i = 0; i < holdPairs; i++) {
         BOOL toB = foreground() == fixtureA.processIdentifier;
         CGKeyCode trigger = toB ? kVK_ANSI_B : kVK_ANSI_G;
         NSRunningApplication *target = toB ? fixtureB : fixtureA;
@@ -285,7 +286,7 @@ static void suite(void) {
         if (i % 2 != 0) up(trigger);
         up(next); up(kVK_Space); pump(0.003);
     }
-    finishCase(@"120 foreground-checked immediate holds with varied old-key release order");
+    finishCase([NSString stringWithFormat:@"%u foreground-checked immediate holds with varied old-key release order", holdPairs * 2]);
 
     focusA();
     down(kVK_Space); pump(0.22); down(kVK_ANSI_B); expectFront(fixtureB, @"same-key first hold");
@@ -343,6 +344,7 @@ static void report(NSString *status, NSString *reason) {
         @"source_manifest":[manifest isKindOfClass:NSDictionary.class] ? manifest : @{@"missing":@YES},
         @"os":NSProcessInfo.processInfo.operatingSystemVersionString,
         @"duration_seconds":@(CFAbsoluteTimeGetCurrent() - started),
+        @"hold_pairs":@(holdPairs),
         @"foreground_checks":foregroundChecks ?: @[],
         @"cases":results ?: @[]
     };
@@ -387,6 +389,14 @@ int main(int argc, const char *argv[]) {
         }
         int status = 1;
         @try {
+            const char *count = getenv("PUCK_TEST_HOLD_PAIRS");
+            if (count) {
+                char *end = NULL;
+                unsigned long value = strtoul(count, &end, 10);
+                require(end != count && *end == '\0' && value >= 1 && value <= 1000,
+                        @"PUCK_TEST_HOLD_PAIRS must be between 1 and 1000");
+                holdPairs = (unsigned)value;
+            }
             fixtureA = openFixture(@"FixtureA");
             fixtureB = openFixture(@"FixtureB");
             eventSource = CGEventSourceCreate(kCGEventSourceStatePrivate);
