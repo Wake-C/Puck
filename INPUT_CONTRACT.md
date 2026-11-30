@@ -19,7 +19,9 @@ ordinary typing protection are separate from that lifetime.
 5. A short Space tap and an early Space/letter roll remain ordinary input.
    Genuine typing enables the configured typing-protection interval.
 6. A key-up without an ordinary input down does not start typing protection.
-   Unrelated releases do not cancel an accepted Space hold.
+   Unrelated releases do not cancel an accepted Space hold. A flags-change
+   notification with no active blocking modifiers also preserves that hold.
+   It never arms a Space press that originally belonged to a system shortcut.
 7. Command/Control shortcuts pass through and do not count as text. Shift and
    Option remain eligible for text input. A release belongs to its original
    down, even if the modifiers changed before that release. An ordinary repeat

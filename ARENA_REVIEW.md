@@ -26,15 +26,18 @@ three-agent review, not a cross-vendor review. No candidate dropped out.
 - Public comparison base: `6d01329bba56c1489001273d1b1835894ee6fbe5`.
 - Reviewed source: `b5422f4119529dca47cb73e4005197290cb3a8b3`, tree
   `5644e1248b6a2b29423daf353339df59e7987bd4`.
-- Fixes: `fa783a2594cb687a60e8257cbcd2f67e6a14092c`, tree
-  `515f047f0a5cd055193fecaf635c880903173f4a`.
+- Fixed production source: `ff747ca63db51d18c35bef5fcb4f68d38742977a`, tree
+  `7e3a28fa030d973dff0e10be1828a7d2664ba8ee`.
 - Later changes described in the owner's unpublished local checkout were not
   available in this repository. This review does not cover that binary.
 
 ## Verified findings and disposition
 
-No P0 or P1 was reproduced. Three distinct P2 findings were retained and fixed.
-This is a bounded review result, not a proof that every possible defect is absent.
+The isolated review retained three distinct P2 findings. Native follow-up
+verification established a fourth P2. All four have code fixes and retained
+regressions. No P0 or P1 was established by the review's executed input traces.
+An additional, unclassified integration failure remains open below; final
+acceptance is not complete.
 
 ### P2: passed ordinary repeats can bypass typing protection
 
@@ -107,6 +110,43 @@ normal shortcut cleanup, an old completion during a fresh hold, and an immediate
 new mapped request after Command-Space. A short Space tap is covered because its
 replay must invalidate intent even when the current event is Space-up.
 
+### P2: a neutral modifier notification cancels an accepted Space hold
+
+**Found by:** native follow-up investigation, with independent review by
+adversary 3. **Classification:** native input interruption defect.
+
+A real Quartz experiment held Space, posted a tagged `flagsChanged` event with
+no active blocking modifiers, and pressed mapped B after the hold threshold.
+The callback treated that notification as an interrupt, replayed Space and
+became Idle. B then reached the old application as ordinary input.
+
+The [failing native run](https://github.com/Wake-C/Puck/actions/runs/46462130603/job/142000913281)
+executed the real listener and actual fixture applications. Its
+[trace artifact](https://github.com/Wake-C/Puck/actions/runs/46462130603/artifacts/15399526553)
+establishes the causal sequence:
+
+| Trace record | Observed result |
+| --- | --- |
+| Space-down, records 56–57 | Swallowed; phase becomes Pending. |
+| Neutral flags event, record 59 | Arrives 133.658754 ms later with no Shift/Control/Option/Command/Fn bits. |
+| Replay, record 60 | Original Space-down is posted downstream; phase is Idle. |
+| Fresh plain B, records 63–64 | Arrives 263.824118 ms after Space, exceeding the 200 ms threshold, but passes as ordinary input. |
+| Recipient and foreground | FixtureA receives the extra Space/B downs; expected PID 5149 does not become frontmost, and PID 5143 remains frontmost. |
+
+An independent artifact check verified trace continuity, the five recorded
+source hashes against the actual fix parent, the modifier mask, event timing,
+recipient edges and foreground result. This is a deterministic native
+counterexample, not an attribution of the separate uninstrumented failure below.
+
+**Fix:** pass only neutral `flagsChanged` events without mutating the existing
+gesture or activation ticket. A blocking modifier still interrupts Pending;
+mouse-down retains its interruption behavior. A neutral release never starts a
+new hold from an earlier Command-Space press. The callback matrix explicitly
+covers each of Shift, Control, Option, Command and Fn, nonblocking flag bits,
+repeated neutral events, taps, continuous chords, delayed activations and fresh
+holds after system shortcuts. The real test also observes neutral-event
+passthrough at a separate downstream tap.
+
 ## Executed evidence
 
 The [before-fix macOS run](https://github.com/Wake-C/Puck/actions/runs/46452063906/job/141964959213)
@@ -139,24 +179,25 @@ The fixed portable suites pass:
 The generated script duration is 7.8 **simulated** hours, not a wall-clock soak.
 
 The complete
-[verification run](https://github.com/Wake-C/Puck/actions/runs/46453771827)
-passed for the fixed code:
+[verification run](https://github.com/Wake-C/Puck/actions/runs/46463186401)
+passed for fixed production commit `ff747ca6`:
 
 | Check | Executed result |
 | --- | --- |
-| `make test-native` | Native callback/focus tests, all 12 Arena callback cases, and application-panel tests passed. System services are explicitly substituted in these tests. |
+| `make test-native` | 29 native callback/focus checks, all 25 Arena callback cases, and application-panel tests passed. System services are explicitly substituted in these tests. |
 | `go test ./...` | Passed on macOS. |
 | `go build -trimpath -o build/Puck .` | Full application compilation passed without installation. |
-| Real Quartz harness | 10 cases and 172 independent foreground-PID assertions passed on macOS 15.7.9; 100.14 seconds of wall time. |
+| Real Quartz harness | 11 cases and 1,254 independent foreground-PID assertions passed on macOS 15.7.9; 478.62 seconds of elapsed time. |
 
-The Quartz run includes 120 immediately restarted holds with varying previous-key
+The Quartz run includes 1,200 immediately restarted holds with varying previous-key
 release order, 20 rapid B/G bursts checked for stable final focus, one-hold B/G/B,
 same-key reholds, ordinary input/replay, no leaked shortcut edges, Command-Space
-passthrough, and an immediate new hold after Command-Space. A separate preflight
+passthrough, a pending hold across a neutral modifier notification, and an
+immediate new hold after Command-Space. A separate preflight
 verifies injection and recipient readiness before Puck starts.
 
-The [result artifact](https://github.com/Wake-C/Puck/actions/runs/46453771827/artifacts/15395776236)
-records Actions merge commit `c177adea4d6b4a77f7ba49abb264da139bbec6e3`, a clean
+The [result artifact](https://github.com/Wake-C/Puck/actions/runs/46463186401/artifacts/15401105403)
+records Actions merge commit `cccf8948868cab84870b398a4d294b9ce0eb29eb`, a clean
 checkout, and hashes for all five production/harness source files. Those hashes
 were checked against the fixed source. Every recorded expected/actual PID pair
 matched. The result explicitly records `physical_keyboard_tested: false` and
@@ -173,6 +214,24 @@ matched. The result explicitly records `physical_keyboard_tested: false` and
 The Secure Input hypothesis is not counted as a verified defect or a successful
 test. No mitigation is justified by a substituted service's hypothetical
 delivery alone.
+
+## Open integration observation
+
+An [uninstrumented repeat](https://github.com/Wake-C/Puck/actions/runs/46455696175)
+on the same production/harness hashes as the initial passing run failed at
+`overlapping new hold 17`. The old fixture received tagged Space/B downs. It had
+no callback trace, so the triggering event sequence and received hold timing
+cannot be recovered from that artifact.
+
+A subsequent trace-enabled run passed, followed by a
+[1,200-hold run](https://github.com/Wake-C/Puck/actions/runs/46459038412)
+with 1,252 matching foreground assertions over 450.78 seconds. Those passes do
+not identify the cause of the earlier failure. The deterministic neutral-flags
+experiment above establishes a separate matching failure path, but does not
+prove that this notification occurred during overlap 17. Timestamp assignment,
+delivery interruption and that notification remain unconfirmed explanations
+for the uninstrumented occurrence. No production timing threshold was relaxed,
+and no failure was reclassified as a pass or dismissed as flaky.
 
 ## Acceptance boundary
 

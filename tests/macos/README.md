@@ -13,6 +13,11 @@ tests/macos/run.sh --build-only
 tests/macos/run.sh --run
 ```
 
+The default run makes 60 pairs of immediately restarted holds. CI sets
+`PUCK_TEST_HOLD_PAIRS=600` for 1,200 foreground-checked holds. The variable accepts
+1 through 1,000 pairs; it changes repetition count, not the 200 ms hold or typing
+thresholds.
+
 The build requires macOS and Xcode command-line tools. The run requires an
 unlocked interactive desktop and existing Accessibility/event-post permissions
 for the harness or its responsible launching application. It refuses to run when
@@ -35,8 +40,14 @@ Exit status is part of the acceptance contract:
 | `77` | The required macOS desktop or permissions are unavailable; **not a pass** |
 
 The structured result is `build/macos-e2e/result.json`. Upload it with the fixture
-`.events` files in CI even when the run fails. A build-only job provides compilation
-evidence, not native input acceptance.
+`.events` files and `source-manifest.json` even when the run fails. A bounded,
+harness-only `native-trace.jsonl` retains the last 512 injection/callback/replay
+records in memory and writes them after the run. It records raw uptime, event
+timestamps, calendar time, callback state and depth; untagged key codes are
+redacted. This diagnostic is absent from the shipped application. The wrappers
+forward to the actual Quartz APIs and callback; they do not replace system
+delivery or product decisions. A build-only job provides compilation evidence,
+not native input acceptance.
 
 ## Behaviors exercised
 
@@ -44,8 +55,10 @@ evidence, not native input acceptance.
 - An early ordinary key receives its buffered Space before that key.
 - One Space hold can launch B, G, then B across overlapping trigger presses,
   repeats, and a pause.
-- 120 immediately restarted holds verify the actual target PID, including the
+- Immediately restarted holds verify the actual target PID, including the
   previous trigger remaining held into the next hold or through its activation.
+- A neutral modifier notification while Space is pending must pass both real
+  event taps without replaying Space or ending the accepted hold.
 - The same trigger can activate again after a fresh Space hold.
 - Twenty short B/G bursts verify that the final target keeps focus after earlier
   asynchronous activations settle.
