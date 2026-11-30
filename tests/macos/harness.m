@@ -36,6 +36,7 @@ static NSString *receiverPrefix = @"";
 static NSUInteger commandEdges;
 static unsigned holdPairs = 60;
 static unsigned neutralFlagsSeen;
+static unsigned neutralFlagsPassed;
 static CFMachPortRef commandSink;
 static CFRunLoopSourceRef commandSource;
 
@@ -82,13 +83,17 @@ static void traceEvent(const char *stage, CGEventType type, CGEventRef event, in
     };
 }
 
+static bool taggedNeutralFlags(CGEventType type, CGEventRef event) {
+    const CGEventFlags modifiers = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn;
+    return event && type == kCGEventFlagsChanged &&
+        CGEventGetIntegerValueField(event, kCGEventSourceUserData) == TestEventTag &&
+        (CGEventGetFlags(event) & modifiers) == 0;
+}
+
 static CGEventRef observeNativeCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
     ++callbackDepth;
     traceEvent("enter", type, event, -1);
-    const CGEventFlags modifiers = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn;
-    if (type == kCGEventFlagsChanged &&
-        CGEventGetIntegerValueField(event, kCGEventSourceUserData) == TestEventTag &&
-        (CGEventGetFlags(event) & modifiers) == 0) ++neutralFlagsSeen;
+    if (taggedNeutralFlags(type, event)) ++neutralFlagsSeen;
     CGEventRef passed = observedNativeCallback(proxy, type, event, context);
     traceEvent("exit", type, event, passed != NULL);
     --callbackDepth;
@@ -240,11 +245,12 @@ static void neutralFlags(void) {
     CGEventSetFlags(event, 0);
     CGEventSetIntegerValueField(event, kCGEventSourceUserData, TestEventTag);
     unsigned before = neutralFlagsSeen;
+    unsigned passedBefore = neutralFlagsPassed;
     traceEvent("inject", kCGEventFlagsChanged, event, -1);
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
-    require(waitFor(^BOOL { return neutralFlagsSeen > before; }, 2.0),
-            @"The neutral modifier notification did not arrive with unmodified flags");
+    require(waitFor(^BOOL { return neutralFlagsSeen > before && neutralFlagsPassed > passedBefore; }, 2.0),
+            @"The neutral modifier notification did not pass through both real event taps");
 }
 
 // Drain only our tagged Command-Space after it has passed Puck. This avoids
@@ -256,6 +262,7 @@ static CGEventRef drainCommand(CGEventTapProxy proxy, CGEventType type, CGEventR
         return event;
     }
     if (!event) return event;
+    if (taggedNeutralFlags(type, event)) { ++neutralFlagsPassed; return event; }
     if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == TestEventTag &&
         CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == kVK_Space &&
         (CGEventGetFlags(event) & kCGEventFlagMaskCommand)) {
@@ -442,7 +449,7 @@ int main(int argc, const char *argv[]) {
             sl_set(keys, paths, 2); sl_timing(200, 200);
             const char *failure = sl_start();
             require(failure == NULL, failure ? [NSString stringWithUTF8String:failure] : @"");
-            CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+            CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
             commandSink = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionDefault, mask, drainCommand, NULL);
             require(commandSink != NULL, @"Could not create the bounded downstream Command-Space observer");
             commandSource = CFMachPortCreateRunLoopSource(NULL, commandSink, 0);

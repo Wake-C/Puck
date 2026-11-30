@@ -48,11 +48,41 @@ int main(void) {
              DEFER_LAUNCHES(90), D(100,S), D(310,B), U(320,B), U(330,S),
              COMMAND_D(340,S), COMMAND_U(350,S), D(360,S), D(570,G), U(580,G), U(590,S),
              COMPLETE_LAUNCH(610,1), COMPLETE_LAUNCH(620,0));
+        CASE("a neutral modifier notification preserves a pending Space hold", "f!",
+             D(100,S), FLAGS(150,0), D(320,B), U(330,B), U(340,S));
+        CASE("repeated nonblocking flags preserve the original hold start", "fff!",
+             D(100,S), FLAGS(120,0), FLAGS(200,kCGEventFlagMaskAlphaShift),
+             FLAGS(290,kCGEventFlagMaskNumericPad), D(300,B), U(310,B), U(320,S));
+        CASE("a neutral flags notification preserves exactly one ordinary Space tap", "fsS",
+             D(100,S), FLAGS(120,0), U(140,S));
+        CASE("neutral flags preserve choices within an established Space chord", "!f*",
+             D(100,S), D(310,B), FLAGS(320,0), D(330,G), U(340,B), U(350,G), U(360,S));
+        CASE("neutral flags preserve an old request during the next pending hold", "f!*",
+             DEFER_LAUNCHES(90), D(100,S), D(310,B), U(320,S), D(330,S), FLAGS(340,0),
+             U(350,B), COMPLETE_LAUNCH(400,0), D(540,G), U(550,G), U(560,S), COMPLETE_LAUNCH(600,1));
+        const struct { const char *name; CGEventFlags flag; } blockers[] = {
+            {"Shift", kCGEventFlagMaskShift}, {"Control", kCGEventFlagMaskControl},
+            {"Option", kCGEventFlagMaskAlternate}, {"Command", kCGEventFlagMaskCommand},
+            {"Fn", kCGEventFlagMaskSecondaryFn}
+        };
+        for (unsigned i = 0; i < sizeof blockers / sizeof *blockers; ++i) {
+            char label[96];
+            snprintf(label, sizeof label, "%s interrupts pending Space and its release cannot revive it", blockers[i].name);
+            CASE(label, "sffbBS", D(100,S), FLAGS(120,blockers[i].flag), FLAGS(130,0),
+                 D(330,B), U(340,B), U(350,S));
+        }
+        CASE("releasing Command cannot arm an existing system Space press", "sfbBS",
+             COMMAND_D(100,S), FLAGS(150,0), D(310,B), U(320,B), U(330,S));
+        CASE("Command release permits the next fresh ordinary Space hold", "sSf!",
+             COMMAND_D(100,S), COMMAND_U(140,S), FLAGS(150,0),
+             D(160,S), D(370,B), U(380,B), U(390,S));
+        CASE("a plain mouse down still interrupts pending Space", "smbBS",
+             D(100,S), CLICK(120), D(330,B), U(340,B), U(350,S));
         sl_timing(200, 2000);
         CASE("timeout recovery preserves the configured longer typing protection", "xXsbBS",
              D(100,X), U(110,X), DISABLE_TIMEOUT(700),
              D(710,S), D(910,B), U(920,B), U(930,S));
-        printf("Arena native callback regressions: %u failures\n", failures);
+        printf("Arena native callback regressions: %u checks, %u failures\n", caseCount, failures);
         return failures ? 1 : 0;
     }
 }

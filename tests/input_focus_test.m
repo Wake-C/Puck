@@ -7,6 +7,7 @@
 
 static char output[128];
 static size_t outputSize;
+static unsigned caseCount;
 
 static void emit(char c) {
     if (outputSize == sizeof output - 1) abort();
@@ -167,7 +168,7 @@ typedef struct { unsigned ms; int key, kind; } Input;
 enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
        DisableTimeout, DisableUserInput, CopyFailure, SecureInput,
        CommandDownKey, CommandUpKey, ShiftDownKey, LostUpKey,
-       DeferLaunches, CompleteLaunch, StopListener, MouseDown };
+       DeferLaunches, CompleteLaunch, StopListener, MouseDown, FlagsChange };
 #define D(t,k) {t,k,DownKey}
 #define U(t,k) {t,k,UpKey}
 #define R(t,k) {t,k,RepeatKey}
@@ -184,6 +185,7 @@ enum { DownKey, UpKey, RepeatKey, Frontmost, ActivationNotice,
 #define COMPLETE_LAUNCH(t,index) {t,index,CompleteLaunch}
 #define STOP_LISTENER(t) {t,0,StopListener}
 #define CLICK(t) {t,0,MouseDown}
+#define FLAGS(t,value) {t,(int)(value),FlagsChange}
 #define FIRST_CHORD D(100,S), D(310,B), U(330,B), U(340,S)
 #define NEXT_CHORD D(590,G), U(600,G), U(610,S)
 #define CASE(label,expected,...) do { \
@@ -199,6 +201,7 @@ static TestApplication *application(pid_t pid) {
 }
 
 static int run(const char *label, const char *expected, const Input *inputs, size_t count) {
+    ++caseCount;
     TestWorkspace *ws = TestWorkspace.sharedWorkspace;
     memset(physicalKeys, 0, sizeof physicalKeys);
     secureInput = false;
@@ -223,6 +226,14 @@ static int run(const char *label, const char *expected, const Input *inputs, siz
             if (!event) abort();
             CGEventSetTimestamp(event, in.ms * 1000000ULL);
             if (keyboardTap((CGEventTapProxy)&keyboardTap, kCGEventLeftMouseDown, event, keyboardContext)) emit('m');
+            CFRelease(event);
+        } else if (in.kind == FlagsChange) {
+            CGEventRef event = CGEventCreateKeyboardEvent(NULL, kVK_Command, false);
+            if (!event) abort();
+            CGEventSetType(event, kCGEventFlagsChanged);
+            CGEventSetFlags(event, (CGEventFlags)in.key);
+            CGEventSetTimestamp(event, in.ms * 1000000ULL);
+            if (keyboardTap((CGEventTapProxy)&keyboardTap, kCGEventFlagsChanged, event, keyboardContext)) emit('f');
             CFRelease(event);
         } else if (in.kind == DisableTimeout || in.kind == DisableUserInput) {
             tapEnabled = false;
@@ -339,6 +350,7 @@ int main(void) {
         CASE("stopping the listener invalidates an outstanding activation", "",
              DEFER_LAUNCHES(90), D(100,S), D(310,B), U(320,B), U(330,S),
              STOP_LISTENER(350), COMPLETE_LAUNCH(400,0));
+        printf("Native callback suite: %u checks, %u failures\n", caseCount, failures);
         return failures ? 1 : 0;
     }
 }

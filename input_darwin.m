@@ -127,6 +127,10 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
     const uint16_t key = edge == Interrupt ? UINT16_MAX : CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode);
     const CGEventFlags modifiers = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn;
     const CGEventFlags flags = CGEventGetFlags(e);
+    // A modifier release or neutral system notification is not a new key press.
+    // Preserve an existing hold, without arming an earlier modified Space.
+    // Active blocking modifiers and mouse input still settle it below.
+    if (type == kCGEventFlagsChanged && (flags & modifiers) == 0) return e;
     const bool plain = anyTarget && (flags & modifiers) == 0;
     // System shortcuts are not ordinary typing. Shift and Option remain eligible
     // because they are used to enter uppercase letters and composed characters.
