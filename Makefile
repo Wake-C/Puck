@@ -36,3 +36,26 @@ test-e2e:
 
 probe:
 	$(GO) run ./probes/hotkey
+
+.PHONY: test-interrogate test-secure-mouse-delivery test-mapping-removal test-secure-mouse-intent test-native-intent
+test-interrogate: test-mapping-removal test-secure-mouse-intent test-native-intent
+
+test-secure-mouse-delivery:
+	mkdir -p build/interrogate
+	$(CC) -Wall -Wextra -Werror tests/interrogate/secure_mouse_delivery_probe.m -framework Cocoa -framework ApplicationServices -framework Carbon -o build/interrogate/secure-mouse-delivery-probe
+	./build/interrogate/secure-mouse-delivery-probe
+
+test-mapping-removal:
+	mkdir -p build/interrogate
+	$(CC) -Wall -Wextra -Werror -Wno-unused-parameter tests/interrogate/mapping_removal_probe.m -framework Cocoa -framework ApplicationServices -framework Carbon -o build/interrogate/mapping-removal-probe
+	./build/interrogate/mapping-removal-probe
+
+test-secure-mouse-intent:
+	mkdir -p build/interrogate
+	$(CC) -Wall -Wextra -Werror -Wno-unused-parameter tests/interrogate/secure_mouse_intent_probe.m -framework Cocoa -framework ApplicationServices -framework Carbon -o build/interrogate/secure-mouse-intent-probe
+	./build/interrogate/secure-mouse-intent-probe
+
+test-native-intent:
+	mkdir -p build/interrogate
+	$(CC) -Wall -Wextra -Werror -Wno-unused-parameter tests/interrogate/native_intent_probe.m -framework Cocoa -framework ApplicationServices -framework Carbon -o build/interrogate/native-intent-probe
+	./build/interrogate/native-intent-probe

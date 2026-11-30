@@ -28,6 +28,10 @@ jobs:
       - uses: actions/checkout@v6
       - name: Compile and test native boundaries
         run: make test-native
+      - name: Verify mouse delivery while Secure Input is active
+        run: make test-secure-mouse-delivery
+      - name: Run independent Interrogate callback probes
+        run: make -k test-interrogate
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
