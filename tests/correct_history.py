@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -52,22 +53,37 @@ def check(test, source, label, expected_failures=()):
         args += ["-framework", "Cocoa", "-framework", "ApplicationServices",
                  "-framework", "Carbon"]
     command(args + ["-o", str(binary)])
-    print("$ " + shlex.quote(str(binary)), flush=True)
-    result = subprocess.run([binary], cwd=ROOT, text=True, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT)
-    (BUILD / f"{label}.log").write_text(result.stdout)
-    for line in result.stdout.splitlines():
-        if line.startswith("FAIL") or "failures" in line:
-            print(line)
+    outputs = []
+    selected_failures = expected_failures if native and expected_failures else (None,)
+    for selected in selected_failures:
+        environment = os.environ.copy()
+        environment.pop("PUCK_TEST_CASE", None)
+        invocation = [str(binary)]
+        if selected:
+            case = selected.removeprefix("FAIL ").split(": expected ", 1)[0]
+            environment["PUCK_TEST_CASE"] = case
+            invocation = ["env", f"PUCK_TEST_CASE={case}", str(binary)]
+        printed_command = "$ " + shlex.join(invocation)
+        print(printed_command, flush=True)
+        result = subprocess.run([binary], cwd=ROOT, env=environment, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        outputs.append(printed_command + "\n" + result.stdout)
+        (BUILD / f"{label}.log").write_text("\n".join(outputs))
+        for line in result.stdout.splitlines():
+            if line.startswith("FAIL") or "failures" in line:
+                print(line)
+        if expected_failures:
+            if result.returncode != 1:
+                raise SystemExit(f"FAIL {label}: expected behavior failure exit 1, got {result.returncode}")
+            if selected and not re.search(r"\b1 checks, 1 failures\b", result.stdout):
+                raise SystemExit(f"FAIL {label}: the named native case did not run exactly once")
+            for failure in (selected,) if selected else expected_failures:
+                if failure not in result.stdout:
+                    raise SystemExit(f"FAIL {label}: missing historical counterexample: {failure}")
+        elif result.returncode:
+            raise SystemExit(f"FAIL {label}: current source exited {result.returncode}")
     if expected_failures:
-        if result.returncode != 1:
-            raise SystemExit(f"FAIL {label}: expected behavior failure exit 1, got {result.returncode}")
-        for failure in expected_failures:
-            if failure not in result.stdout:
-                raise SystemExit(f"FAIL {label}: missing historical counterexample: {failure}")
         print(f"PASS {label}: rejected the historical source for every named counterexample")
-    elif result.returncode:
-        raise SystemExit(f"FAIL {label}: current source exited {result.returncode}")
     else:
         print(f"PASS {label}: current source passed the same behavior checks")
 

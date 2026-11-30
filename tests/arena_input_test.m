@@ -108,6 +108,6 @@ int main(void) {
              D(100,X), U(110,X), DISABLE_TIMEOUT(700),
              D(710,S), D(910,B), U(920,B), U(930,S));
         printf("Arena native callback regressions: %u checks, %u failures\n", caseCount, failures);
-        return failures ? 1 : 0;
+        return !caseCount ? 2 : failures ? 1 : 0;
     }
 }

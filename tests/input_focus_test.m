@@ -205,6 +205,8 @@ static TestApplication *application(pid_t pid) {
 }
 
 static int run(const char *label, const char *expected, const Input *inputs, size_t count) {
+    const char *selected = getenv("PUCK_TEST_CASE");
+    if (selected && strcmp(selected, label)) return 0;
     ++caseCount;
     TestWorkspace *ws = TestWorkspace.sharedWorkspace;
     memset(physicalKeys, 0, sizeof physicalKeys);
@@ -361,6 +363,6 @@ int main(void) {
              DEFER_LAUNCHES(90), D(100,S), D(310,B), U(320,B), U(330,S),
              STOP_LISTENER(350), COMPLETE_LAUNCH(400,0));
         printf("Native callback suite: %u checks, %u failures\n", caseCount, failures);
-        return failures ? 1 : 0;
+        return !caseCount ? 2 : failures ? 1 : 0;
     }
 }

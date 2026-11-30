@@ -59,6 +59,13 @@ with `--native` on macOS for callback proof. Both CI jobs run these commands wit
 full Git history. Compiler commands and failure labels appear in the job log;
 complete output is retained under `build/correct-history/`.
 
+Each native historical counterexample runs in its own process with
+`PUCK_TEST_CASE` set to the exact retained case name. The runner requires one
+executed case, one expected behavioral failure, and exit status one. This
+prevents another defect in the old implementation from aborting the suite
+before the named check completes. Current-source runs always execute the full
+suite. An unmatched case name exits two and cannot count as a successful proof.
+
 Native callback tests substitute system services. The Secure Input key case is
 conditional robustness if such a key is delivered. Only the separate real
 Quartz mouse probe establishes delivery during Secure Input. These checks do
