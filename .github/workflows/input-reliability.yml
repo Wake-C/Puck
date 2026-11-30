@@ -51,4 +51,5 @@ jobs:
             build/macos-e2e/result.json
             build/macos-e2e/source-manifest.json
             build/macos-e2e/*.events
+            build/macos-e2e/native-trace.jsonl
           if-no-files-found: warn

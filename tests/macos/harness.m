@@ -4,7 +4,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <time.h>
+
+static CGEventTapCallBack observedNativeCallback;
+static CGEventRef observeNativeCallback(CGEventTapProxy, CGEventType, CGEventRef, void *);
+static void observeReplay(CGEventTapProxy, CGEventRef);
+static CFMachPortRef observeTapCreate(CGEventTapLocation location, CGEventTapPlacement placement,
+                                    CGEventTapOptions options, CGEventMask events,
+                                    CGEventTapCallBack callback, void *context) {
+    observedNativeCallback = callback;
+    return CGEventTapCreate(location, placement, options, events, observeNativeCallback, context);
+}
+// Observe the actual API calls; retain real Quartz delivery and production state.
+#define CGEventTapCreate observeTapCreate
+#define CGEventTapPostEvent observeReplay
 #include "../../input_darwin.m"
+#undef CGEventTapCreate
+#undef CGEventTapPostEvent
 
 // This executable uses the actual native listener above, real Quartz delivery,
 // and independent foreground queries. It is not a physical-keyboard test.
@@ -20,6 +36,80 @@ static NSString *receiverPrefix = @"";
 static NSUInteger commandEdges;
 static CFMachPortRef commandSink;
 static CFRunLoopSourceRef commandSource;
+
+// Bounded harness-only evidence. No trace is compiled into the shipped app.
+// Untagged key codes are redacted; interrupts retain only type/flags/timing.
+typedef struct {
+    const char *stage;
+    uint64_t sequence, monotonicNs, eventNs, ticket;
+    double wall;
+    CGEventType type;
+    CGEventFlags flags;
+    int key, repeat, sourcePid, returned, depth;
+    bool tagged, enabled, secure;
+    Gesture state;
+} NativeTrace;
+enum { TraceCapacity = 512 };
+static NativeTrace nativeTrace[TraceCapacity];
+static uint64_t nativeTraceCount;
+static int callbackDepth;
+
+static uint64_t monotonicNs(void) {
+    struct timespec value;
+    clock_gettime(CLOCK_MONOTONIC, &value);
+    return (uint64_t)value.tv_sec * UINT64_C(1000000000) + (uint64_t)value.tv_nsec;
+}
+
+static void traceEvent(const char *stage, CGEventType type, CGEventRef event, int returned) {
+    bool keyboard = type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged;
+    bool tagged = event && CGEventGetIntegerValueField(event, kCGEventSourceUserData) == TestEventTag;
+    uint64_t sequence = nativeTraceCount++;
+    NativeTrace *row = &nativeTrace[sequence % TraceCapacity];
+    *row = (NativeTrace){
+        .stage = stage, .sequence = sequence, .monotonicNs = monotonicNs(),
+        .wall = CFAbsoluteTimeGetCurrent(), .type = type,
+        .eventNs = event ? CGEventGetTimestamp(event) : 0,
+        .flags = event ? CGEventGetFlags(event) : 0,
+        .key = tagged && keyboard ? (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) : -1,
+        .repeat = keyboard && event ? (int)CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) : 0,
+        .sourcePid = event ? (int)CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) : 0,
+        .tagged = tagged, .returned = returned, .depth = callbackDepth,
+        .enabled = tap && CGEventTapIsEnabled(tap), .secure = IsSecureEventInputEnabled(),
+        .state = gesture, .ticket = latestActivation
+    };
+}
+
+static CGEventRef observeNativeCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
+    ++callbackDepth;
+    traceEvent("enter", type, event, -1);
+    CGEventRef passed = observedNativeCallback(proxy, type, event, context);
+    traceEvent("exit", type, event, passed != NULL);
+    --callbackDepth;
+    return passed;
+}
+
+static void observeReplay(CGEventTapProxy proxy, CGEventRef event) {
+    traceEvent("replay", CGEventGetType(event), event, 1);
+    CGEventTapPostEvent(proxy, event);
+}
+
+static void writeTrace(void) {
+    FILE *file = fopen([testRoot stringByAppendingPathComponent:@"native-trace.jsonl"].fileSystemRepresentation, "w");
+    if (!file) return;
+    uint64_t begin = nativeTraceCount > TraceCapacity ? nativeTraceCount - TraceCapacity : 0;
+    for (uint64_t i = begin; i < nativeTraceCount; ++i) {
+        const NativeTrace *r = &nativeTrace[i % TraceCapacity];
+        fprintf(file, "{\"seq\":%llu,\"stage\":\"%s\",\"mono_ns\":%llu,\"wall\":%.9f,\"event_ns\":%llu,\"type\":%u,\"key\":%d,\"repeat\":%d,\"flags\":%llu,\"tagged\":%d,\"source_pid\":%d,\"returned\":%d,\"depth\":%d,\"enabled\":%d,\"secure\":%d,\"phase\":%d,\"began\":%llu,\"last_typing\":%llu,\"has_typing\":%d,\"consumed\":\"%016llx\",\"release_only\":\"%016llx\",\"typing_down\":\"%016llx\",\"ticket\":%llu}\n",
+                (unsigned long long)r->sequence, r->stage, (unsigned long long)r->monotonicNs, r->wall,
+                (unsigned long long)r->eventNs, (unsigned)r->type, r->key, r->repeat,
+                (unsigned long long)r->flags, r->tagged, r->sourcePid, r->returned, r->depth,
+                r->enabled, r->secure, r->state.phase, (unsigned long long)r->state.began,
+                (unsigned long long)r->state.lastTyping, r->state.hasTyping,
+                (unsigned long long)r->state.consumed[0], (unsigned long long)r->state.releaseOnly[0],
+                (unsigned long long)r->state.typingDown[0], (unsigned long long)r->ticket);
+    }
+    fclose(file);
+}
 
 static void pump(double seconds) {
     CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + seconds;
@@ -123,6 +213,7 @@ static void key(CGKeyCode keycode, BOOL down, BOOL repeat, CGEventFlags flags) {
     CGEventSetFlags(event, flags);
     CGEventSetIntegerValueField(event, kCGEventSourceUserData, TestEventTag);
     CGEventSetIntegerValueField(event, kCGKeyboardEventAutorepeat, repeat);
+    traceEvent("inject", down ? kCGEventKeyDown : kCGEventKeyUp, event, -1);
     CGEventPost(kCGHIDEventTap, event);
     syntheticHeld[keycode] = down;
     CFRelease(event);
@@ -240,6 +331,7 @@ static void suite(void) {
 }
 
 static void report(NSString *status, NSString *reason) {
+    writeTrace();
     const char *commit = getenv("PUCK_TEST_COMMIT");
     NSData *manifestData = [NSData dataWithContentsOfFile:[testRoot stringByAppendingPathComponent:@"source-manifest.json"]];
     id manifest = manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:NULL] : nil;
