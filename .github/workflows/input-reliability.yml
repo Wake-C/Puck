@@ -1,0 +1,79 @@
+name: Input reliability
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: input-reliability-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recognizer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: make test-gesture
+      - name: Prove retained typing regressions reject historical bugs
+        run: python3 tests/correct_history.py
+      - name: Verify the bounded production gesture contract and mutation witnesses
+        run: make verify-gesture
+      - name: Preserve formal proof and historical failure evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gesture-verification-result
+          path: |
+            build/formal/*.json
+            build/correct-history/*.log
+          if-no-files-found: warn
+
+  macos:
+    name: macOS build and real Quartz integration
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Compile and test native boundaries
+        run: make test-native
+      - name: Prove retained callback regressions reject historical bugs
+        run: python3 tests/correct_history.py --native
+      - name: Verify mouse delivery while Secure Input is active
+        run: make test-secure-mouse-delivery
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test Go integration
+        run: go test ./...
+      - name: Compile the application without installing it
+        run: go build -trimpath -o build/Puck .
+      - name: Build isolated fixture apps and native harness
+        run: make build-e2e
+      - name: Verify event delivery and actual foreground apps
+        env:
+          PUCK_TEST_COMMIT: ${{ github.sha }}
+          PUCK_TEST_HOLD_PAIRS: '600'
+        run: build/macos-e2e/PuckInputHarness.app/Contents/MacOS/PuckInputHarness "$PWD/build/macos-e2e"
+      - name: Save explicit integration result, including permission blockers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quartz-integration-result
+          path: |
+            build/macos-e2e/result.json
+            build/macos-e2e/source-manifest.json
+            build/macos-e2e/*.events
+            build/macos-e2e/native-trace.jsonl
+            build/correct-history/*.log
+          if-no-files-found: warn

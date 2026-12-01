@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Puck Gestures"
+  short_description: "Verify Space holds and typing ownership with CBMC"
+  default_prompt: "Use $verify-puck-gestures to check this Puck input change against its bounded gesture contract."

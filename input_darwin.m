@@ -15,6 +15,9 @@ static bool anyTarget;
 static id launchObserver, focusObserver;
 static id permissionObserver;
 static bool permissionDeparted;
+// Monotonic intent identity, owned by the main run loop. System launch
+// completions can run out of order on a concurrent queue.
+static uint64_t latestActivation;
 static NSString *const original = @"name.guoc.SpaceLauncher";
 
 static void onMain(dispatch_block_t f) {
@@ -111,23 +114,31 @@ static bool physicallyDown(uint16_t key) {
     return CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, key);
 }
 
-static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
+static CGEventRef filterInput(CGEventType type, CGEventRef e, bool *replaySpace) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         // Event continuity was lost; never replay stale input into a different context.
-        clearPending(); gesture = (Gesture){0};
-        if (type == kCGEventTapDisabledByTimeout && tap) CGEventTapEnable(tap, true);
+        clearPending(); resetGesture(&gesture);
+        if (tap) CGEventTapEnable(tap, true);
         return e;
     }
-    if (IsSecureEventInputEnabled()) { clearPending(); gesture = (Gesture){0}; return e; }
+    if (IsSecureEventInputEnabled()) { clearPending(); resetGesture(&gesture); return e; }
     if (!anyTarget && gesture.phase == Idle && !anyKeys(gesture.consumed) && !anyKeys(gesture.releaseOnly)) return e;
     Edge edge = type == kCGEventKeyDown ? Down : type == kCGEventKeyUp ? Up : Interrupt;
     const uint16_t key = edge == Interrupt ? UINT16_MAX : CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode);
     const CGEventFlags modifiers = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn;
-    const bool plain = anyTarget && (CGEventGetFlags(e) & modifiers) == 0;
+    const CGEventFlags flags = CGEventGetFlags(e);
+    // A modifier release or neutral system notification is not a new key press.
+    // Preserve an existing hold, without arming an earlier modified Space.
+    // Active blocking modifiers and mouse input still settle it below.
+    if (type == kCGEventFlagsChanged && (flags & modifiers) == 0) return e;
+    const bool plain = anyTarget && (flags & modifiers) == 0;
+    // System shortcuts are not ordinary typing. Shift and Option remain eligible
+    // because they are used to enter uppercase letters and composed characters.
+    const bool typingEligible = (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl)) == 0;
     NSURL *target = key < VirtualKeyCount ? targets[key] : nil;
-    Action action = step(&gesture, &timing, edge, key, CGEventGetTimestamp(e),
+    Action action = stepWithTyping(&gesture, &timing, edge, key, CGEventGetTimestamp(e),
                          edge == Down && CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat),
-                         plain, target != nil, physicallyDown, canReplayPendingSpace);
+                         plain, target != nil, typingEligible, physicallyDown, canReplayPendingSpace);
     switch (action) {
         case HoldSpace:
             clearPending();
@@ -136,37 +147,65 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
                 // Unknown ownership precludes replay, not the global chord.
                 if (owner.processIdentifier > 0) {
                     pending = CGEventCreateCopy(e);
-                    if (!pending) { gesture.phase = Idle; return e; }
+                    if (!pending) {
+                        gesture.phase = Idle;
+                        noteTyping(&gesture, Down, SpaceKey, CGEventGetTimestamp(e), false);
+                        return e;
+                    }
                     pendingOwner = [owner retain];
                 }
             }
             return NULL;
         case ReplayThenPass:
-            // Quartz orders this before the returned event and downstream of this tap.
-            CGEventTapPostEvent(proxy, pending);
-            clearPending();
+            *replaySpace = true;
             return e;
-        case Activate:
+        case Activate: {
             clearPending();
+            const uint64_t ticket = ++latestActivation;
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (ticket != latestActivation || !tap) return;
                 NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
-                config.activates = YES;
+                // Launching must not independently steal focus after a newer
+                // command. Only the current completed intent may activate.
+                config.activates = NO;
                 config.createsNewApplicationInstance = NO;
                 [[NSWorkspace sharedWorkspace] openApplicationAtURL:target configuration:config completionHandler:^(NSRunningApplication *app, NSError *err) {
-                    if (err) dispatch_async(dispatch_get_main_queue(), ^{ NSBeep(); NSLog(@"Application activation failed: %@", err.localizedDescription); });
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (ticket != latestActivation || !tap) return;
+                        if (err || !app || ![app activateWithOptions:0]) {
+                            NSBeep();
+                            NSLog(@"Application activation failed: %@", err ? err.localizedDescription : @"macOS did not accept activation");
+                        }
+                    });
                 }];
             });
             return NULL;
+        }
         case Consume: return NULL;
         case Pass:
             // A fresh press can supersede a pending Space whose up was lost.
-            if (pending) clearPending();
+            // An unrelated release can pass while the new Space is still pending.
+            if (pending && gesture.phase != Pending) clearPending();
             return e;
     }
 }
 
+static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
+    bool replaySpace = false;
+    CGEventRef passed = filterInput(type, e, &replaySpace);
+    const bool newInput = type == kCGEventKeyDown || type == kCGEventLeftMouseDown ||
+                         type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
+    if (replaySpace || (passed && newInput)) ++latestActivation;
+    if (replaySpace) {
+        CGEventTapPostEvent(proxy, pending);
+        clearPending();
+    }
+    return passed;
+}
+
 void sl_stop(void) {
     onMain(^{
+        ++latestActivation;
         if (!tap) return;
         NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
         [center removeObserver:launchObserver]; launchObserver = nil;
